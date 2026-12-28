@@ -125,6 +125,8 @@ class PeopleTransformer(UtteranceTransformer):
         # first unsure, then who it is: if anything goes wrong here, nobody is confirmed
         context.update(auth_level=0, user_id=None, user_name=None)
         answer = self._hear(utterances, device, context.get("lang")) if device else None
+        if answer:
+            context[ANSWER] = answer
         who = self.people.here(device, heard=True)
         if not who["id"] and not self.people.data["people"] and not self.people.broken:
             # the list is the house's, and this may well be somebody's own phone: until
@@ -135,8 +137,6 @@ class PeopleTransformer(UtteranceTransformer):
         if self.people.borrowed(who["id"]) and time.monotonic() - self._told > self.people.minutes * 30:
             self._tell_house(who["id"])          # still here: the house forgets too
         context.update(auth_level=who["level"], user_id=who["id"], user_name=who["name"])
-        if answer:
-            context[ANSWER] = answer
         return utterances, context
 
     def _hear(self, utterances: List[str], device: str, lang: Optional[str]) -> Optional[str]:
