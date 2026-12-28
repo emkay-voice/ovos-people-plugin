@@ -26,6 +26,11 @@ jobs:
         run: |
           pip install -q -e ".[test]"
           pytest -q tests
+      - name: Tests with OpenVoiceOS' alpha, as Emkay runs it
+        run: |
+          python -m venv /tmp/alpha
+          /tmp/alpha/bin/pip install -q --pre -e ".[test]"
+          /tmp/alpha/bin/pytest -q tests
       - name: Build
         run: |
           pip install -q build

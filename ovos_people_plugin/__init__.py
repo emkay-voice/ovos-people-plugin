@@ -15,6 +15,7 @@ understand them.
 """
 import os
 import re
+import weakref
 from os.path import dirname, isfile, join
 from typing import List, Optional, Tuple
 
@@ -32,6 +33,12 @@ KEYS = ("auth_level", "user_id", "user_name")
 ANSWER = "people_answer"
 #: a device with its own brain: nobody is between it and the bus
 LOCAL = "local"
+
+
+# ovos-core's alpha gives a transformer the bus, its stable release doesn't. A
+# pipeline plugin always gets it, so ours hands it over, whichever is loaded first.
+_waiting = weakref.WeakSet()
+_bus = None
 
 
 def device_of(context: Optional[dict]) -> Optional[str]:
@@ -70,9 +77,15 @@ class PeopleTransformer(UtteranceTransformer):
         self.people = People(self.config.get("file") or None, float(self.config.get("minutes", 10)))
         if self.people.broken:
             LOG.error(f"{self.name}: nobody is known, {self.people.path} can't be read: {self.people.broken}")
+        _waiting.add(self)
+        if _bus is not None and _bus() is not None:
+            self.bind(_bus())
 
     def bind(self, bus=None):
+        if self.bus is not None and bus in (None, self.bus):
+            return
         super().bind(bus)
+        _waiting.discard(self)
         for name, handler in (("get", self.handle_get), ("set", self.handle_set), ("remove", self.handle_remove),
                               ("pictures.set", self.handle_pictures), ("device.set", self.handle_device),
                               ("vouch", self.handle_vouch), ("here.get", self.handle_here),
@@ -123,7 +136,8 @@ class PeopleTransformer(UtteranceTransformer):
 
     # ---- the bus -------------------------------------------------------------------
     def _tell(self, msg_type: str, device: str, data: dict):
-        self.bus.emit(Message(msg_type, {"device": device, **data}, {"skill_id": self.name}))
+        if self.bus is not None:
+            self.bus.emit(Message(msg_type, {"device": device, **data}, {"skill_id": self.name}))
 
     def _changed(self, device: str):
         self._tell("ovos.people.here.changed", device, self.people.here(device))
@@ -221,6 +235,10 @@ class PeoplePipeline(PipelinePlugin):
     def __init__(self, bus=None, config=None):
         super().__init__(bus=bus, config=config or {})
         self.bus.on(f"{NAME}:say", self.handle_say)
+        global _bus
+        _bus = weakref.ref(self.bus)
+        for transformer in list(_waiting):
+            transformer.bind(self.bus)
 
     def match(self, utterances: List[str], lang: str, message: Message) -> Optional[IntentHandlerMatch]:
         answer = (message.context or {}).get(ANSWER) if message else None

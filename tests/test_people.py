@@ -240,6 +240,30 @@ def test_with_a_broken_file_nobody_is_trusted_and_it_isnt_written_over(tmp_path,
     assert f.read_text() == text
 
 
+@pytest.mark.parametrize("pipeline_first", [True, False])
+def test_the_pipeline_brings_the_bus(tmp_path, monkeypatch, pipeline_first):
+    """ovos-core's stable release never calls bind()."""
+    import ovos_people_plugin
+    monkeypatch.setattr(ovos_people_plugin, "_bus", None)
+    ovos_people_plugin._waiting.clear()
+    bus, got = FakeBus(), []
+    bus.on("ovos.people.get.response", lambda m: got.append(m))
+    make = lambda: PeopleTransformer(config={"file": str(tmp_path / "people.json")})
+    keep = [PeoplePipeline(bus), make()] if pipeline_first else [make(), PeoplePipeline(bus)]
+    t = next(k for k in keep if isinstance(k, PeopleTransformer))
+    t.bind(bus)                                          # and the alpha does: still only one answer
+    bus.emit(Message("ovos.people.get"))
+    assert len(got) == 1
+
+
+def test_without_a_bus_it_still_knows(tmp_path, monkeypatch):
+    import ovos_people_plugin
+    monkeypatch.setattr(ovos_people_plugin, "_bus", None)
+    t = PeopleTransformer(config={"file": str(tmp_path / "people.json")})
+    t.people.put("Emma")
+    assert say(t, "it's Emma")["auth_level"] == SAID
+
+
 # ---- in ovos-core ----------------------------------------------------------------------------------
 
 def test_in_ovos_core(tmp_path, monkeypatch):
@@ -260,7 +284,8 @@ def test_in_ovos_core(tmp_path, monkeypatch):
     def heard(text):
         sent.clear()
         service.handle_utterance(Message("recognizer_loop:utterance", {"utterances": [text], "lang": "en-US"},
-                                         {"peer": KITCHEN, "source": KITCHEN, "auth_level": 5, "user_name": "Emma",
+                                         {"peer": KITCHEN, "source": KITCHEN, "destination": "skills",     # as hivemind-core writes it
+                                          "auth_level": 5, "user_name": "Emma",
                                           "session": {"session_id": "s1", "site_id": "kitchen"}}))
         for _ in range(50):
             if any("handled" in m.msg_type for m in sent):
@@ -270,7 +295,8 @@ def test_in_ovos_core(tmp_path, monkeypatch):
     out = heard("it's Emma now")
     spoken = [m for m in out if m.msg_type in ("speak", "ovos.utterance.speak")]
     assert spoken and spoken[0].data["utterance"] == "Hi Emma."
-    assert KITCHEN in (spoken[0].context.get("destination") or [])
+    to = spoken[0].context["destination"]
+    assert KITCHEN in ([to] if isinstance(to, str) else to)
     assert spoken[0].context["auth_level"] == SAID
     assert not [m for m in out if "play_sound" in m.msg_type]
     out = heard("I'm done")
