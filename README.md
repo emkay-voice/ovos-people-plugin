@@ -3,8 +3,8 @@
 Who is talking to OpenVoiceOS, and how sure we are. For a device everybody shares: the one in the
 kitchen, in the classroom, in the meeting room or at the library. Made for [Emkay](https://emkay.ai), works on any OpenVoiceOS.
 
-This is an alpha, and no more than the part that knows. Emkay Home doesn't have a page for it yet
-([emkay-home#162](https://github.com/emkay-voice/emkay-home/issues/162)).
+This is an alpha, and no more than the part that knows. In [Emkay Home](https://github.com/emkay-voice/emkay-home)
+it has a page: *Emkays* → *People*.
 
 ## The idea
 
@@ -121,6 +121,19 @@ elif who.get("user_id"):
 A device's own word isn't taken for it. hivemind-core writes on each message which of its clients
 it came from, and that is the device here: `hive:7`. A client that tries to look like another one is
 no device at all, and nobody is there. On a device with its own brain it is `local`.
+
+## A device that thinks for itself, in a house
+
+A tablet can think for itself and still be part of a house, with
+[ovos-PHAL-plugin-peers](https://github.com/emkay-voice/ovos-PHAL-plugin-peers) (0.3.11 or newer) and this plugin on both.
+Then it has the house's people:
+
+- "It's Emma now" is understood on the tablet, also when the house can't be reached.
+- The house is told who is there, and can say whose the tablet is, or who is at it. There it is `peer:<device>`.
+- Only the house changes its list. The tablet gets names, pictures and who looks after the place – never the three
+  pictures themselves. With `show_people` off it gets nobody but its owner and whoever is there.
+- Until somebody has said who they are, or the house has said whose it is, the tablet's skills hear nothing about
+  people. It may be somebody's own phone, and it works as it did before.
 
 ## Other ways to know
 

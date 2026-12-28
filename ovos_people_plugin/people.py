@@ -9,6 +9,10 @@ Kept in one JSON file:
 parent, a teacher, the office manager, the librarian. It says nothing about age.
 
 Who is here *now* is only in memory: it wears off, and a restart forgets it.
+
+A device that thinks for itself can borrow a house's list too (``borrow``). It is
+kept beside the file, in ``house.json``, for when the house can't be reached. Only
+the house changes it.
 """
 import hashlib
 import hmac
@@ -25,6 +29,8 @@ NOBODY, SAID, OWN_DEVICE, CONFIRMED = 0, 2, 3, 5
 #: agree, or they did something only they can
 SEEN, SEEN_TWICE = 3, 4
 WAYS = ("seen", "proved")
+#: a device with its own brain: nobody is between it and the bus
+LOCAL = "local"
 PICTURES = 3                    # so many, in the right order
 TRIES = 5                       # wrong ones, before it takes a break
 WAIT, WAIT_MOST = 60, 15 * 60   # seconds; twice as long each time
@@ -54,6 +60,8 @@ class People:
         self._wrong = {}        # (device, person id) -> [wrong tries, no more before]
         self.broken = None      # why the file can't be read: then nobody is known, and it isn't written over
         self.data = self._read()
+        self._house_path = os.path.join(os.path.dirname(self.path), "house.json")
+        self.house = self._read_house()     # {"people": {id: …}, "whose": id}, or None: no house
 
     def _read(self) -> dict:
         try:
@@ -66,14 +74,58 @@ class People:
             self.broken = str(e) or type(e).__name__
         return {"people": {}, "devices": {}}
 
+    def _read_house(self) -> Optional[dict]:
+        try:
+            with open(self._house_path, encoding="utf-8") as f:
+                data = json.load(f)
+            return {"people": dict(data["people"]), "whose": data.get("whose")}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return None                     # the house says it again
+
+    @staticmethod
+    def _write(path: str, data: dict):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = path + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+
     def _save(self):
         if self.broken:
             raise OSError(f"{self.path} can't be read: {self.broken}")
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        tmp = self.path + ".tmp"
-        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            json.dump(self.data, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, self.path)
+        self._write(self.path, self.data)
+
+    # ---- a house's people, borrowed ----------------------------------------------
+    def borrow(self, people: Optional[List[dict]], whose: Optional[str] = None):
+        """The house's list, as ``all()`` gives it there, and whose this device is. None: no house any more."""
+        with self._lock:
+            new = None if people is None else {
+                "people": {str(p["id"]): {k: p[k] for k in ("name", "manages", "picture", "pictures") if k in p} for p in people},
+                "whose": whose}
+            if new == self.house:
+                return
+            self.house = new
+            self._here = {d: h for d, h in self._here.items() if self.name(h[0])}
+            if new is None:
+                try:
+                    os.remove(self._house_path)
+                except FileNotFoundError:
+                    pass
+            else:
+                self._write(self._house_path, new)
+
+    def borrowed(self, person: Optional[str]) -> bool:
+        return bool(self.house) and person in self.house["people"] and person not in self.data["people"]
+
+    def _everybody(self) -> dict:
+        return {**(self.house or {}).get("people", {}), **self.data["people"]}
+
+    def _whose(self, device: Optional[str]) -> Optional[str]:
+        """Whose device it is, when they are on the list."""
+        owner = self.data["devices"].get(device)
+        if owner is None and device == LOCAL and self.house:
+            owner = self.house["whose"]
+        return owner if self.name(owner) else None
 
     def _known(self, person: Optional[str]) -> dict:
         if person not in self.data["people"]:
@@ -83,20 +135,20 @@ class People:
     # ---- the people ------------------------------------------------------------
     def __bool__(self):
         """Is there a list? One that can't be read is one: nobody can be confirmed, rather than everybody trusted."""
-        return bool(self.data["people"] or self.broken)
+        return bool(self._everybody() or self.broken)
 
     def all(self) -> List[dict]:
         """Everybody, without their secrets: ``pictures`` is only whether there are any."""
         with self._lock:
             return [{"id": i, "name": p["name"], "manages": bool(p.get("manages")), "picture": p.get("picture") or "",
-                     "pictures": bool(p.get("secret"))} for i, p in self.data["people"].items()]
+                     "pictures": bool(p.get("secret") or p.get("pictures"))} for i, p in self._everybody().items()]
 
     def name(self, person: Optional[str]) -> Optional[str]:
-        return (self.data["people"].get(person) or {}).get("name")
+        return (self._everybody().get(person) or {}).get("name")
 
     def named(self, name: str) -> List[str]:
         """The ids of everybody called ``name`` – a class can have two Emmas."""
-        return [i for i, p in list(self.data["people"].items()) if _same(p["name"]) == _same(name)]
+        return [i for i, p in self._everybody().items() if _same(p["name"]) == _same(name)]
 
     def put(self, name: Optional[str] = None, person: Optional[str] = None, manages: Optional[bool] = None,
             picture: Optional[str] = None) -> str:
@@ -175,12 +227,15 @@ class People:
     # ---- who is here now ----------------------------------------------------------------
     def arrive(self, device: str, person: str, level: int = SAID):
         with self._lock:
-            self._known(person)
-            if self.data["devices"].get(device) == person and level < OWN_DEVICE:
+            if not self.name(person):
+                raise KeyError("nobody has that id")
+            if self._whose(device) == person and level < OWN_DEVICE:
                 self._here.pop(device, None)        # back to whose it is
                 return
             now = self.here(device)
             if now["id"] == person and now["level"] > level:
+                if device in self._here:
+                    self._here[device][2] = self._clock()
                 return                              # said again: no less sure than before
             self._here[device] = [person, level, self._clock()]
 
@@ -223,7 +278,7 @@ class People:
                 if heard:
                     now[2] = self._clock()
                 return {"id": now[0], "name": self.name(now[0]), "level": now[1]}
-            owner = self.data["devices"].get(device)
-            if owner in self.data["people"]:
+            owner = self._whose(device)
+            if owner:
                 return {"id": owner, "name": self.name(owner), "level": OWN_DEVICE}
             return {"id": None, "name": None, "level": NOBODY}

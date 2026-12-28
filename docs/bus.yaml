@@ -1,8 +1,9 @@
 # The bus messages this repo sends and hears – read by the Emkay technical manual
 # (emkay.ai/technical-manual), format: github.com/emkay-voice/design/blob/main/guide/bus.md
 
-about: 'A message that came through HiveMind (it has a peer in its context) may only use here.get, here.set and
-  confirm, and only for the device it came from. A device is hive:<client id>, or local.'
+about: 'A message from another device (through HiveMind it has a peer in its context, through ovos-PHAL-plugin-peers
+  it has peers) may only use here.get, here.set and confirm, and only for the device it came from. A device is
+  hive:<client id>, peer:<device id>, or local.'
 emits:
   mycroft.skill.handler.complete:
     when: the handler's done-signal, so OVOS ends the utterance (ovos.utterance.handled)
@@ -14,6 +15,17 @@ emits:
     when: somebody else is at a device now, or nobody
     data: '{device, id, name, level}'
     owner: emkay
+  ovos.people.house.changed:
+    when: in the house, the list changed (no device), or somebody was chosen for a device that thinks for itself
+    data: '{device?}'
+    owner: emkay
+  ovos.people.house.get:
+    when: 'on a device that thinks for itself, asks the house for its people (ovos-PHAL-plugin-peers takes it there)'
+  ovos.people.house.here.set:
+    when: 'on a device that thinks for itself, tells the house who is there; no id, and nobody is'
+    data: '{id}'
+  ovos.peers.get:
+    when: at start, and when what is borrowed changed – is this device in a house?
   ovos.people.removed:
     when: somebody was deleted from the list, so another plugin that knows their voice or face deletes it too
     data: '{id}'
@@ -54,6 +66,22 @@ listens:
     data: '{id}'
     reply: '{ok, id, name, level, error?}'
     owner: emkay
+  ovos.people.house.changed:
+    does: from the house, asks it for its people again; with this device's name, does as the house says about who is here
+    data: '{device?}'
+    owner: emkay
+  ovos.people.house.get:
+    does: 'in the house, answers a device that thinks for itself: the people, whose it is and who is there'
+    reply: '{ok, device, people: [{id, name, manages, picture, pictures}], whose, here: {id, name, level}}'
+    owner: emkay
+  ovos.people.house.here.set:
+    does: 'in the house, a device that thinks for itself says who is there: no more than said'
+    data: '{id}'
+    reply: '{ok, error?}'
+    owner: emkay
+  ovos.peers.changed:
+    does: asks the house for its people when they are lent, and forgets them when this device left the house
+    data: '{borrowing}'
   ovos.people.pictures.set:
     does: gives somebody their three pictures; none, and they have none
     data: '{id, pictures}'
