@@ -14,6 +14,10 @@ emits:
     when: somebody else is at a device now, or nobody
     data: '{device, id, name, level}'
     owner: emkay
+  ovos.people.removed:
+    when: somebody was deleted from the list, so another plugin that knows their voice or face deletes it too
+    data: '{id}'
+    owner: emkay
   ovos.people.which:
     when: '"it''s Emma" was said, and there are two: a screen can show who to choose between'
     data: '{device, people: [{id, name, manages, picture, pictures}]}'
@@ -54,6 +58,13 @@ listens:
     does: gives somebody their three pictures; none, and they have none
     data: '{id, pictures}'
     reply: '{ok, error?}'
+    group: admin
+    owner: emkay
+  ovos.people.recognised:
+    does: another plugin knows who is at a device, by a voice, a face, a fingerprint, a yes on a phone; only one
+      turned on in the setting verifiers
+    data: '{device, id, by} – by: the plugin''s name, as in verifiers'
+    reply: '{ok, level, error?}'
     group: admin
     owner: emkay
   ovos.people.remove:

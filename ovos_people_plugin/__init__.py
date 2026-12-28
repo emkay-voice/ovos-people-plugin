@@ -89,7 +89,8 @@ class PeopleTransformer(UtteranceTransformer):
         for name, handler in (("get", self.handle_get), ("set", self.handle_set), ("remove", self.handle_remove),
                               ("pictures.set", self.handle_pictures), ("device.set", self.handle_device),
                               ("vouch", self.handle_vouch), ("here.get", self.handle_here),
-                              ("here.set", self.handle_here_set), ("confirm", self.handle_confirm)):
+                              ("here.set", self.handle_here_set), ("confirm", self.handle_confirm),
+                              ("recognised", self.handle_recognised)):
             self.bus.on(f"ovos.people.{name}", handler)
 
     # ---- every sentence ----------------------------------------------------------
@@ -173,7 +174,12 @@ class PeopleTransformer(UtteranceTransformer):
         self._answer(message, lambda d: {"id": self.people.put(d.get("name"), d.get("id"), d.get("manages"), d.get("picture"))})
 
     def handle_remove(self, message):
-        self._answer(message, lambda d: {"ok": self.people.remove(d.get("id"))})
+        def do(d):
+            ok = self.people.remove(d.get("id"))
+            if ok:                           # a verifier forgets the face or the voice too
+                self.bus.emit(Message("ovos.people.removed", {"id": d["id"]}, {"skill_id": self.name}))
+            return {"ok": ok}
+        self._answer(message, do)
 
     def handle_pictures(self, message):
         self._answer(message, lambda d: self.people.set_pictures(d.get("id"), d.get("pictures")))
@@ -192,6 +198,21 @@ class PeopleTransformer(UtteranceTransformer):
             device = d.get("device") or LOCAL
             self.people.arrive(device, d.get("id"), CONFIRMED)
             self._changed(device)
+        self._answer(message, do)
+
+    def handle_recognised(self, message):
+        """Another plugin knows who it is: a voice, a face, a fingerprint, a yes on
+        a phone. Only those turned on in ``verifiers``, and for no more than it says there."""
+        def do(d):
+            by, device = d.get("by"), d.get("device") or LOCAL
+            way = (self.config.get("verifiers") or {}).get(by)
+            if not way:
+                raise ValueError("this verifier isn't turned on")
+            before = self.people.here(device)
+            level = self.people.recognised(device, d.get("id"), by, way)
+            if self.people.here(device) != before:
+                self._changed(device)
+            return {"level": level}
         self._answer(message, do)
 
     def handle_here(self, message):

@@ -17,11 +17,13 @@ itself what it takes. The whole plan is in [emkay#461](https://github.com/emkay-
 | 0 | Nobody has said | the device is everybody's |
 | 2 | Said a name | "It's Emma now", or a tap on her picture |
 | 3 | Their own device | said once, where the devices are set up |
+| 3, 4 | Recognised | by another plugin, if you add one: 4 when two of them agree |
 | 5 | Confirmed | three pictures in the right order, or somebody who looks after the place says so |
 
 It wears off when it has been quiet for ten minutes, or with "I'm done".
 
-No voices are recognised, and nothing leaves the device.
+It doesn't recognise voices or faces itself, and nothing leaves the device. Another plugin can, see
+[Other ways to know](#other-ways-to-know).
 
 ## Not only a family
 
@@ -71,6 +73,7 @@ The settings are in `~/.config/mycroft/mycroft.conf`, under `utterance_transform
 |---|---|---|
 | `minutes` | `10` | How long it can be quiet before the device is everybody's again |
 | `show_people` | `true` | Whether a shared screen can show everybody to choose between. With `false` a person has to say their name |
+| `verifiers` | `{}` | Other plugins that may say who it is, see [Other ways to know](#other-ways-to-know) |
 | `file` | `""` | Where the people are kept. Empty: `~/.local/share/ovos-people-plugin/people.json` |
 
 For example, half an hour:
@@ -119,6 +122,42 @@ A device's own word isn't taken for it. hivemind-core writes on each message whi
 it came from, and that is the device here: `hive:7`. A client that tries to look like another one is
 no device at all, and nobody is there. On a device with its own brain it is `local`.
 
+## Other ways to know
+
+A voice, a face, a fingerprint, a card, a yes on a phone after scanning a QR code – this plugin does
+none of them, and has room for all of them. Whoever wants one makes a plugin that finds out who it is and sends:
+
+```python
+Message("ovos.people.recognised", {"device": "hive:7", "id": "3f9a", "by": "my-voice-plugin"})
+```
+
+It counts only when you have turned it on here, and for no more than you say:
+
+```json
+{
+  "utterance_transformers": {
+    "ovos-people-plugin": {
+      "verifiers": {
+        "my-voice-plugin": "seen",
+        "my-fingerprint-plugin": "proved"
+      }
+    }
+  }
+}
+```
+
+- **`seen`**: it thinks so, and it can be wrong. A voice or a face. Level 3, and 4 when two different
+  ones agree. It never takes the place from somebody who is confirmed.
+- **`proved`**: they did something only they can. A fingerprint, a card, a yes on their own phone. Level 5.
+
+If you make one:
+
+- `ovos.people.get` has everybody's ids. Keep your prints under those, never under the names.
+- When you hear `ovos.people.removed`, delete what you have about that person.
+- **Voices, faces and fingerprints stay at home.** They are about the body and can't be changed like a
+  password. Find out who it is on the device or in the house, and send only the id. Don't use one with a
+  house on a rented server, and ask those it is about – for children, their parents.
+
 ## The bus
 
 All in [docs/bus.yaml](https://github.com/emkay-voice/ovos-people-plugin/blob/main/docs/bus.yaml).
@@ -133,6 +172,7 @@ for the house: a message that came through HiveMind is refused.
 | `ovos.people.device.set` | `device`, `id` (none: everybody's) |
 | `ovos.people.pictures.set` | `id`, `pictures`: three names |
 | `ovos.people.vouch` | `device`, `id` |
+| `ovos.people.recognised` | `device`, `id`, `by` |
 | `ovos.people.here.get` | |
 | `ovos.people.here.set` | `id` (none: I'm done) |
 | `ovos.people.confirm` | `id`, `pictures` |

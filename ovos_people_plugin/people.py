@@ -21,6 +21,10 @@ from typing import List, Optional
 
 #: how sure we are, in OVOS-USER-ID-1's levels
 NOBODY, SAID, OWN_DEVICE, CONFIRMED = 0, 2, 3, 5
+#: another plugin's word for it (ovos.people.recognised): it thinks it saw or heard them, two such
+#: agree, or they did something only they can
+SEEN, SEEN_TWICE = 3, 4
+WAYS = ("seen", "proved")
 PICTURES = 3                    # so many, in the right order
 TRIES = 5                       # wrong ones, before it takes a break
 WAIT, WAIT_MOST = 60, 15 * 60   # seconds; twice as long each time
@@ -46,6 +50,7 @@ class People:
         self.minutes, self._clock = minutes, clock
         self._lock = threading.RLock()
         self._here = {}         # device -> [person id, level, when something was last said]
+        self._seen = {}         # device -> {verifier: (person id, when)}
         self._wrong = {}        # (device, person id) -> [wrong tries, no more before]
         self.broken = None      # why the file can't be read: then nobody is known, and it isn't written over
         self.data = self._read()
@@ -118,6 +123,7 @@ class People:
             self.data["devices"] = {d: i for d, i in self.data["devices"].items() if i != person}
             self._here = {d: h for d, h in self._here.items() if h[0] != person}
             self._wrong = {k: v for k, v in self._wrong.items() if k[1] != person}
+            self._seen = {}
             self._save()
         return True
 
@@ -178,9 +184,31 @@ class People:
                 return                              # said again: no less sure than before
             self._here[device] = [person, level, self._clock()]
 
+    def recognised(self, device: str, person: str, by: str, way: str) -> int:
+        """Another plugin recognised somebody. How sure we are now, of whoever is here.
+
+        ``seen`` – a voice, a face – can be wrong, so it never takes the place from
+        somebody who is confirmed. Two verifiers that agree are surer than one."""
+        if way not in WAYS:
+            raise ValueError(f"a verifier is one of {', '.join(WAYS)}")
+        with self._lock:
+            self._known(person)
+            if way == "proved":
+                self.arrive(device, person, CONFIRMED)
+                return self.here(device)["level"]
+            now, seen = self._clock(), self._seen.setdefault(device, {})
+            seen[by] = (person, now)
+            agree = [b for b, (who, when) in seen.items() if who == person and now - when <= self.minutes * 60]
+            here = self.here(device)
+            if here["id"] != person and here["level"] == CONFIRMED:
+                return here["level"]
+            self.arrive(device, person, SEEN_TWICE if len(agree) > 1 else SEEN)
+            return self.here(device)["level"]
+
     def leave(self, device: str) -> bool:
         """"I'm done": the device is everybody's again, or its owner's."""
         with self._lock:
+            self._seen.pop(device, None)
             return self._here.pop(device, None) is not None
 
     def here(self, device: Optional[str], heard: bool = False) -> dict:

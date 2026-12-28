@@ -8,7 +8,7 @@ from ovos_bus_client.message import Message
 from ovos_utils.fakebus import FakeBus
 
 from ovos_people_plugin import ANSWER, LOCALE, PeoplePipeline, PeopleTransformer, _lines, device_of
-from ovos_people_plugin.people import CONFIRMED, NOBODY, OWN_DEVICE, SAID, TRIES, WAIT, People
+from ovos_people_plugin.people import CONFIRMED, NOBODY, OWN_DEVICE, SAID, SEEN, SEEN_TWICE, TRIES, WAIT, People
 
 KITCHEN = "Emkay::7::kitchen::s1"
 TABLET = "Emkay::8::tablet::s2"
@@ -188,7 +188,7 @@ def test_somebody_who_looks_after_the_place_says_so(t):
 
 def test_a_satellite_speaks_only_for_itself(t):
     emma = t.people.put("Emma")
-    for what in ("get", "set", "remove", "pictures.set", "device.set", "vouch"):
+    for what in ("get", "set", "remove", "pictures.set", "device.set", "vouch", "recognised"):
         assert ask(t, what, {"id": emma, "device": "hive:8", "name": "x", "pictures": CAT}, KITCHEN) == \
             {"ok": False, "error": "not from a satellite"}, what
     assert t.people.all()[0]["name"] == "Emma" and t.people.data["devices"] == {}
@@ -209,6 +209,43 @@ def test_a_place_can_keep_its_list_to_itself(t):
     assert not [m for m in t.sent if m.msg_type == "ovos.people.which"]
     say(t, "it's Peter")                                  # who is here himself is told who he is
     assert ask(t, "here.get", {}, KITCHEN)["id"] == peter
+
+
+def test_other_ways_to_know_are_off_until_turned_on(t):
+    emma = t.people.put("Emma")
+    yes = {"device": "hive:7", "id": emma, "by": "my-voices"}
+    assert ask(t, "recognised", yes) == {"ok": False, "error": "this verifier isn't turned on"}
+    t.config["verifiers"] = {"my-voices": "seen", "my-doorbell": "seen", "my-fingers": "proved", "odd": "sure"}
+    assert ask(t, "recognised", yes, KITCHEN)["ok"] is False                       # a satellite can't say it
+    assert ask(t, "recognised", {**yes, "way": "proved"})["level"] == SEEN         # what it may is in the settings
+    assert say(t, "hello")["auth_level"] == SEEN and say(t, "hello", TABLET)["auth_level"] == NOBODY
+    assert ask(t, "recognised", yes)["level"] == SEEN                              # the same one again is still one
+    assert ask(t, "recognised", {**yes, "by": "my-doorbell"})["level"] == SEEN_TWICE
+    assert ask(t, "recognised", {**yes, "by": "my-fingers"})["level"] == CONFIRMED
+    assert ask(t, "recognised", {**yes, "by": "odd"})["ok"] is False
+    assert ask(t, "recognised", {**yes, "id": "nobody"})["ok"] is False
+
+
+def test_a_voice_that_sounds_like_her_brother(t, clock):
+    emma, emil = t.people.put("Emma"), t.people.put("Emil")
+    t.config["verifiers"] = {"my-voices": "seen", "my-faces": "seen"}
+    ask(t, "vouch", {"device": "hive:7", "id": emma})
+    ask(t, "recognised", {"device": "hive:7", "id": emil, "by": "my-voices"})
+    assert say(t, "hello")["user_id"] == emma                                      # she is confirmed: it is her
+    say(t, "I'm done")
+    ask(t, "recognised", {"device": "hive:7", "id": emil, "by": "my-voices"})
+    ask(t, "recognised", {"device": "hive:7", "id": emma, "by": "my-faces"})       # they don't agree: not surer
+    assert say(t, "hello")["auth_level"] == SEEN
+    clock.now += 11 * 60
+    assert say(t, "hello")["auth_level"] == NOBODY
+    ask(t, "recognised", {"device": "hive:7", "id": emil, "by": "my-faces"})
+    assert say(t, "hello")["auth_level"] == SEEN                                   # what was heard before is too old
+
+
+def test_verifiers_hear_who_is_deleted(t):
+    emma = t.people.put("Emma")
+    ask(t, "remove", {"id": emma})
+    assert [m.data for m in t.sent if m.msg_type == "ovos.people.removed"] == [{"id": emma}]
 
 
 # ---- the list -----------------------------------------------------------------------------------
