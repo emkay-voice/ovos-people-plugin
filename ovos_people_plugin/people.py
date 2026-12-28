@@ -2,8 +2,11 @@
 
 Kept in one JSON file:
 
-    {"people": {"3f9a": {"name": "Emma", "role": "child", "picture": "cat", "secret": {…}}},
+    {"people": {"3f9a": {"name": "Emma", "manages": false, "picture": "cat", "secret": {…}}},
      "devices": {"hive:7": "3f9a"}}
+
+``manages`` is whoever looks after the place and may settle things for the others: a
+parent, a teacher, the office manager, the librarian. It says nothing about age.
 
 Who is here *now* is only in memory: it wears off, and a restart forgets it.
 """
@@ -18,7 +21,6 @@ from typing import List, Optional
 
 #: how sure we are, in OVOS-USER-ID-1's levels
 NOBODY, SAID, OWN_DEVICE, CONFIRMED = 0, 2, 3, 5
-ROLES = ("grown-up", "child")
 PICTURES = 3                    # so many, in the right order
 TRIES = 5                       # wrong ones, before it takes a break
 WAIT, WAIT_MOST = 60, 15 * 60   # seconds; twice as long each time
@@ -81,7 +83,7 @@ class People:
     def all(self) -> List[dict]:
         """Everybody, without their secrets: ``pictures`` is only whether there are any."""
         with self._lock:
-            return [{"id": i, "name": p["name"], "role": p.get("role") or "child", "picture": p.get("picture") or "",
+            return [{"id": i, "name": p["name"], "manages": bool(p.get("manages")), "picture": p.get("picture") or "",
                      "pictures": bool(p.get("secret"))} for i, p in self.data["people"].items()]
 
     def name(self, person: Optional[str]) -> Optional[str]:
@@ -91,21 +93,21 @@ class People:
         """The ids of everybody called ``name`` – a class can have two Emmas."""
         return [i for i, p in list(self.data["people"].items()) if _same(p["name"]) == _same(name)]
 
-    def put(self, name: Optional[str] = None, person: Optional[str] = None, role: Optional[str] = None,
+    def put(self, name: Optional[str] = None, person: Optional[str] = None, manages: Optional[bool] = None,
             picture: Optional[str] = None) -> str:
         """Somebody new, or changed. Their id."""
         name = " ".join((name or "").split())
         if not name and not person:
             raise ValueError("a name is needed")
-        if role is not None and role not in ROLES:
-            raise ValueError(f"role is one of {', '.join(ROLES)}")
+        if manages is not None and not isinstance(manages, bool):
+            raise ValueError("manages is true or false")
         with self._lock:
             if person:
                 p = self._known(person)
             else:
                 person = secrets.token_hex(4)
                 p = self.data["people"][person] = {}
-            p.update({k: v for k, v in (("name", name), ("role", role), ("picture", picture)) if v})
+            p.update({k: v for k, v in (("name", name or None), ("manages", manages), ("picture", picture)) if v is not None})
             self._save()
         return person
 

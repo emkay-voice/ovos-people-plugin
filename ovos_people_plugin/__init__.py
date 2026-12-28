@@ -118,7 +118,8 @@ class PeopleTransformer(UtteranceTransformer):
                 if _plain(line.replace("{name}", p["name"])) in said:
                     ids = self.people.named(p["name"])
                     if len(ids) > 1:         # two Emmas: a screen can ask which one
-                        self._tell("ovos.people.which", device, {"people": [q for q in everybody if q["id"] in ids]})
+                        if self.config.get("show_people", True):
+                            self._tell("ovos.people.which", device, {"people": [q for q in everybody if q["id"] in ids]})
                         return self._line(lang, "which", p["name"])
                     self.people.arrive(device, p["id"], SAID)
                     self._changed(device)
@@ -169,7 +170,7 @@ class PeopleTransformer(UtteranceTransformer):
         self._answer(message, lambda d: {"people": self.people.all(), "devices": dict(self.people.data["devices"])})
 
     def handle_set(self, message):
-        self._answer(message, lambda d: {"id": self.people.put(d.get("name"), d.get("id"), d.get("role"), d.get("picture"))})
+        self._answer(message, lambda d: {"id": self.people.put(d.get("name"), d.get("id"), d.get("manages"), d.get("picture"))})
 
     def handle_remove(self, message):
         self._answer(message, lambda d: {"ok": self.people.remove(d.get("id"))})
@@ -186,7 +187,7 @@ class PeopleTransformer(UtteranceTransformer):
         self._answer(message, do)
 
     def handle_vouch(self, message):
-        """A grown-up says who is at a device."""
+        """Somebody who looks after the place says who is at a device."""
         def do(d):
             device = d.get("device") or LOCAL
             self.people.arrive(device, d.get("id"), CONFIRMED)
@@ -194,9 +195,14 @@ class PeopleTransformer(UtteranceTransformer):
         self._answer(message, do)
 
     def handle_here(self, message):
-        """Who is here, and who can be chosen: names and pictures for a screen."""
+        """Who is here, and who can be chosen: names and pictures for a screen –
+        unless the place keeps its list to itself (``show_people``)."""
         device = self._device(message)
-        self._answer(message, lambda d: {**self.people.here(device), "people": self.people.all()}, inside_only=False)
+        self._answer(message, lambda d: {**self.people.here(device), "people": self._choices(message)}, inside_only=False)
+
+    def _choices(self, message) -> List[dict]:
+        """At a counter or in a meeting room, the names of everybody are nobody's business."""
+        return self.people.all() if self.config.get("show_people", True) or not self._from_outside(message) else []
 
     def _here(self, message, do):
         device = self._device(message)

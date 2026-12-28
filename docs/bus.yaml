@@ -16,7 +16,7 @@ emits:
     owner: emkay
   ovos.people.which:
     when: '"it''s Emma" was said, and there are two: a screen can show who to choose between'
-    data: '{device, people: [{id, name, role, picture, pictures}]}'
+    data: '{device, people: [{id, name, manages, picture, pictures}]}'
     owner: emkay
   speak:
     when: says hello to somebody, and goodbye
@@ -38,11 +38,11 @@ listens:
     owner: emkay
   ovos.people.get:
     does: answers with everybody, without their secrets, and whose device is whose
-    reply: '{ok, people: [{id, name, role, picture, pictures}], devices: {device: id}}'
+    reply: '{ok, people: [{id, name, manages, picture, pictures}], devices: {device: id}}'
     group: admin
     owner: emkay
   ovos.people.here.get:
-    does: answers who is at a device, how sure that is, and who can be chosen
+    does: answers who is at a device, how sure that is, and who can be chosen (nobody, with show_people off)
     reply: '{ok, id, name, level, people}'
     owner: emkay
   ovos.people.here.set:
@@ -64,12 +64,12 @@ listens:
     owner: emkay
   ovos.people.set:
     does: adds somebody, or changes them when there is an id
-    data: '{id, name, role, picture}'
+    data: '{id, name, manages, picture}'
     reply: '{ok, id, error?}'
     group: admin
     owner: emkay
   ovos.people.vouch:
-    does: a grown-up says who is at a device, and it is confirmed
+    does: somebody who looks after the place says who is at a device, and it is confirmed
     data: '{device, id}'
     reply: '{ok, error?}'
     group: admin

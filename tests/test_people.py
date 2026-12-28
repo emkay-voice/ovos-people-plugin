@@ -180,7 +180,7 @@ def test_without_pictures_none_are_right(p):
     assert not p.confirm("hive:7", emma, CAT)
 
 
-def test_a_grown_up_says_so(t):
+def test_somebody_who_looks_after_the_place_says_so(t):
     emma = t.people.put("Emma")
     ask(t, "vouch", {"device": "hive:7", "id": emma})
     assert say(t, "hello")["auth_level"] == CONFIRMED
@@ -199,17 +199,31 @@ def test_a_satellite_speaks_only_for_itself(t):
     assert got["name"] == "Emma" and [q["name"] for q in got["people"]] == ["Emma"]
 
 
+def test_a_place_can_keep_its_list_to_itself(t):
+    t.people.put("Emma"), t.people.put("Emma")
+    peter = t.people.put("Peter")
+    t.config["show_people"] = False
+    assert ask(t, "here.get", {}, KITCHEN)["people"] == [] and len(ask(t, "get")["people"]) == 3
+    t.sent.clear()
+    say(t, "it's Emma")
+    assert not [m for m in t.sent if m.msg_type == "ovos.people.which"]
+    say(t, "it's Peter")                                  # who is here himself is told who he is
+    assert ask(t, "here.get", {}, KITCHEN)["id"] == peter
+
+
 # ---- the list -----------------------------------------------------------------------------------
 
 def test_people_are_kept_and_deleted_whole(p, clock):
-    emma = p.put("  Emma  ", role="child", picture="cat")
+    emma = p.put("  Emma  ", manages=True, picture="cat")
     p.set_device("hive:8", emma)
     p.set_pictures(emma, CAT)
     again = People(p.path)
-    assert again.all() == [{"id": emma, "name": "Emma", "role": "child", "picture": "cat", "pictures": True}]
+    assert again.all() == [{"id": emma, "name": "Emma", "manages": True, "picture": "cat", "pictures": True}]
     assert stat.S_IMODE(os.stat(p.path).st_mode) == 0o600
     p.put("Emma K", emma)
-    assert p.all()[0]["name"] == "Emma K" and p.all()[0]["pictures"]
+    assert p.all()[0]["name"] == "Emma K" and p.all()[0]["pictures"] and p.all()[0]["manages"]
+    p.put(person=emma, manages=False)
+    assert p.all()[0]["name"] == "Emma K" and not p.all()[0]["manages"]
     p.arrive("hive:7", emma)
     assert p.remove(emma) and not p.remove(emma)
     assert p.here("hive:7")["level"] == p.here("hive:8")["level"] == NOBODY
@@ -219,7 +233,7 @@ def test_people_are_kept_and_deleted_whole(p, clock):
 def test_what_isnt_right_is_said_and_changes_nothing(t):
     emma = t.people.put("Emma")
     before = open(t.people.path).read()
-    for what, data in (("set", {}), ("set", {"name": " "}), ("set", {"id": "nobody", "name": "x"}), ("set", {"name": "x", "role": "king"}),
+    for what, data in (("set", {}), ("set", {"name": " "}), ("set", {"id": "nobody", "name": "x"}), ("set", {"name": "x", "manages": "yes"}),
                        ("pictures.set", {"id": emma, "pictures": ["cat"]}), ("pictures.set", {"id": "nobody", "pictures": CAT}),
                        ("device.set", {"device": "hive:7", "id": "nobody"}), ("vouch", {"id": "nobody"}), ("remove", {"id": "nobody"}),
                        ("confirm", {"id": "nobody", "pictures": CAT})):

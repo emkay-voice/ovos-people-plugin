@@ -1,7 +1,7 @@
 # <img src='https://raw.githubusercontent.com/emkay-voice/ovos-people-plugin/main/icon.png' card_color='#4A148C' width='50' height='50' style='vertical-align:bottom'/> People
 
 Who is talking to OpenVoiceOS, and how sure we are. For a device everybody shares: the one in the
-kitchen, or the one in the classroom. Made for [Emkay](https://emkay.ai), works on any OpenVoiceOS.
+kitchen, in the classroom, in the meeting room or at the library. Made for [Emkay](https://emkay.ai), works on any OpenVoiceOS.
 
 This is an alpha, and no more than the part that knows. Emkay Home doesn't have a page for it yet
 ([emkay-home#162](https://github.com/emkay-voice/emkay-home/issues/162)).
@@ -17,11 +17,22 @@ itself what it takes. The whole plan is in [emkay#461](https://github.com/emkay-
 | 0 | Nobody has said | the device is everybody's |
 | 2 | Said a name | "It's Emma now", or a tap on her picture |
 | 3 | Their own device | said once, where the devices are set up |
-| 5 | Confirmed | three pictures in the right order, or a grown-up says so |
+| 5 | Confirmed | three pictures in the right order, or somebody who looks after the place says so |
 
 It wears off when it has been quiet for ten minutes, or with "I'm done".
 
 No voices are recognised, and nothing leaves the device.
+
+## Not only a family
+
+| | Who is on the list | |
+|---|---|---|
+| At home | the family | a parent looks after it |
+| A school | the pupils | the teacher does, and can ask that everybody confirms first |
+| A company | those who work there | `show_people` off, so a visitor in the meeting room doesn't see everybody's names |
+| A library | the staff, or nobody | those who come in are nobody: nothing is asked, and nothing is kept |
+
+Everything has to work for nobody. Being on the list only adds to it.
 
 ## Examples
 
@@ -59,6 +70,7 @@ The settings are in `~/.config/mycroft/mycroft.conf`, under `utterance_transform
 | Setting | Default | What it does |
 |---|---|---|
 | `minutes` | `10` | How long it can be quiet before the device is everybody's again |
+| `show_people` | `true` | Whether a shared screen can show everybody to choose between. With `false` a person has to say their name |
 | `file` | `""` | Where the people are kept. Empty: `~/.local/share/ovos-people-plugin/people.json` |
 
 For example, half an hour:
@@ -116,7 +128,7 @@ for the house: a message that came through HiveMind is refused.
 | Message | Data |
 |---|---|
 | `ovos.people.get` | |
-| `ovos.people.set` | `name`, and `id` to change somebody; `role` (`grown-up`, `child`), `picture` |
+| `ovos.people.set` | `name`, and `id` to change somebody; `manages` (`true` for whoever looks after the place), `picture` |
 | `ovos.people.remove` | `id` |
 | `ovos.people.device.set` | `device`, `id` (none: everybody's) |
 | `ovos.people.pictures.set` | `id`, `pictures`: three names |
