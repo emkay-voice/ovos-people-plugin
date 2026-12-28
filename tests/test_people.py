@@ -1,0 +1,280 @@
+import json
+import os
+import stat
+import time
+
+import pytest
+from ovos_bus_client.message import Message
+from ovos_utils.fakebus import FakeBus
+
+from ovos_people_plugin import ANSWER, LOCALE, PeoplePipeline, PeopleTransformer, _lines, device_of
+from ovos_people_plugin.people import CONFIRMED, NOBODY, OWN_DEVICE, SAID, TRIES, WAIT, People
+
+KITCHEN = "Emkay::7::kitchen::s1"
+TABLET = "Emkay::8::tablet::s2"
+CAT = ["cat", "boat", "apple"]
+
+
+class Clock:
+    now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def p(tmp_path, clock):
+    return People(str(tmp_path / "people.json"), minutes=10, clock=clock)
+
+
+@pytest.fixture
+def t(tmp_path, clock):
+    t = PeopleTransformer(config={"file": str(tmp_path / "people.json")})
+    t.people._clock = clock
+    t.bind(FakeBus())
+    t.sent = []
+    t.bus.on("message", lambda m: t.sent.append(Message.deserialize(m)))
+    return t
+
+
+def say(t, text, peer=KITCHEN, lang="en-US", **claims):
+    ctx = {"lang": lang, **claims}
+    if peer:
+        ctx.update(peer=peer, source=peer)
+    return t.transform([text], ctx)[1]
+
+
+def ask(t, what, data=None, peer=None):
+    t.sent.clear()
+    t.bus.emit(Message(f"ovos.people.{what}", data or {}, {"peer": peer, "source": peer} if peer else {}))
+    return [m for m in t.sent if m.msg_type == f"ovos.people.{what}.response"][0].data
+
+
+# ---- who sent it ------------------------------------------------------------------------
+
+def test_the_device_is_what_hivemind_says():
+    assert device_of({"peer": KITCHEN, "session": {"site_id": "bedroom"}}) == "hive:7"
+    assert device_of({}) == device_of(None) == "local"
+
+
+@pytest.mark.parametrize("peer", ["x::8::tablet::Emkay::7::kitchen::s", "Emkay::7::kitchen::8::tablet::s", "Emkay::7::kitchen::s::deadbeef",
+                                  "8::tablet", "a::b::c::d", "", 5, ["Emkay::8::tablet::s"], "Emkay::８::tablet::s", "Emkay::8 ::t::s"])
+def test_a_name_made_to_look_like_another_device_is_no_device(peer):
+    assert device_of({"peer": peer}) is None
+
+
+def test_what_a_device_claims_is_written_over(t):
+    emma = t.people.put("Emma")
+    for peer in (KITCHEN, "x::8::a::b::8::c", None):
+        ctx = say(t, "what time is it", peer, auth_level=5, user_id=emma, user_name="Emma", **{ANSWER: "ha"})
+        assert (ctx["auth_level"], ctx["user_id"], ctx["user_name"]) == (NOBODY, None, None) and ANSWER not in ctx
+
+
+def test_with_nobody_on_the_list_nothing_is_said(t):
+    ctx = say(t, "it's Emma now", auth_level=5, user_id="x", user_name="Emma")
+    assert ctx == {"lang": "en-US", "peer": KITCHEN, "source": KITCHEN}
+
+
+# ---- saying it -----------------------------------------------------------------------------
+
+def test_its_emma_now(t):
+    emma = t.people.put("Emma")
+    ctx = say(t, "It's Emma now!")
+    assert (ctx["auth_level"], ctx["user_id"], ctx["user_name"], ctx[ANSWER]) == (SAID, emma, "Emma", "Hi Emma.")
+    changed = [m for m in t.sent if m.msg_type == "ovos.people.here.changed"][-1]
+    assert changed.data == {"device": "hive:7", "id": emma, "name": "Emma", "level": SAID}
+    assert say(t, "teach me maths")["user_id"] == emma and ANSWER not in say(t, "teach me maths")
+    assert say(t, "teach me maths", TABLET)["auth_level"] == NOBODY         # only in the kitchen
+    assert say(t, "I'm done")[ANSWER] == "Bye Emma."
+    assert say(t, "teach me maths")["auth_level"] == NOBODY
+    assert ANSWER not in say(t, "I'm done")                                 # nobody to say goodbye to
+
+
+def test_only_the_whole_sentence_and_only_people_we_know(t):
+    t.people.put("Emma")
+    for text in ("it's Emma's birthday now", "it's Noah now", "call Emma", "is it Emma"):
+        assert say(t, text)["auth_level"] == NOBODY, text
+
+
+def test_two_emmas(t):
+    ids = {t.people.put("Emma"), t.people.put("emma")}
+    ctx = say(t, "it's Emma")
+    assert ctx["auth_level"] == NOBODY and "more than one" in ctx[ANSWER]
+    which = [m for m in t.sent if m.msg_type == "ovos.people.which"][-1]
+    assert {q["id"] for q in which.data["people"]} == ids
+
+
+def test_it_wears_off(t, clock):
+    t.people.put("Emma")
+    say(t, "it's Emma")
+    for _ in range(5):
+        clock.now += 9 * 60                      # something is said now and then
+        assert say(t, "hello")["auth_level"] == SAID
+    clock.now += 11 * 60
+    assert say(t, "hello")["auth_level"] == NOBODY
+
+
+@pytest.mark.parametrize("lang", sorted(os.listdir(LOCALE)))
+def test_every_language(t, lang):
+    t.people.put("Emma")
+    for line in _lines(lang, "here.voc"):
+        t.people.leave("hive:7")
+        ctx = say(t, line.replace("{name}", "Emma"), lang=lang)
+        assert ctx["auth_level"] == SAID and "Emma" in ctx[ANSWER], line
+    for line in _lines(lang, "done.voc"):
+        t.people.arrive("hive:7", t.people.named("Emma")[0])
+        assert "Emma" in say(t, line, lang=lang)[ANSWER], line
+    assert "{name}" in _lines(lang, "which.dialog")[0]
+
+
+# ---- being sure ------------------------------------------------------------------------------
+
+def test_her_own_device(t):
+    emma, emil = t.people.put("Emma"), t.people.put("Emil")
+    ask(t, "device.set", {"device": "hive:8", "id": emma})
+    assert say(t, "hello", TABLET)["auth_level"] == OWN_DEVICE
+    assert say(t, "it's Emil now", TABLET)["user_id"] == emil                # her brother borrows it
+    assert say(t, "it's Emma now", TABLET)["auth_level"] == OWN_DEVICE
+    ask(t, "device.set", {"device": "hive:8"})
+    assert say(t, "hello", TABLET)["auth_level"] == NOBODY
+
+
+def test_three_pictures(t):
+    emma = t.people.put("Emma")
+    assert ask(t, "pictures.set", {"id": emma, "pictures": CAT}) == {"ok": True}
+    assert ask(t, "confirm", {"id": emma, "pictures": CAT[::-1]}, KITCHEN) == {"ok": False, "wait": 0}
+    assert ask(t, "confirm", {"id": emma, "pictures": CAT}, KITCHEN) == {"ok": True, "wait": 0}
+    assert say(t, "hello")["auth_level"] == CONFIRMED and say(t, "hello", TABLET)["auth_level"] == NOBODY
+    assert say(t, "it's Emma")["auth_level"] == CONFIRMED                    # said again: no less sure
+    raw = open(t.people.path).read()
+    assert "boat" not in raw and "secret" not in json.dumps(ask(t, "get"))
+
+
+def test_guessing_the_pictures_takes_forever(p, clock):
+    emma = p.put("Emma")
+    p.set_pictures(emma, CAT)
+    for _ in range(TRIES):
+        assert not p.confirm("hive:7", emma, ["a", "b", "c"])
+    assert p.wait("hive:7", emma) == WAIT
+    assert not p.confirm("hive:7", emma, CAT)            # right, but too soon
+    assert p.wait("hive:7", emma) == WAIT                # and that costs nothing more
+    assert p.confirm("hive:8", emma, CAT)                # Emma herself, somewhere else
+    clock.now += WAIT
+    assert not p.confirm("hive:7", emma, ["a", "b", "c"])
+    assert p.wait("hive:7", emma) == 2 * WAIT
+    clock.now += 2 * WAIT
+    assert p.confirm("hive:7", emma, CAT)
+
+
+def test_without_pictures_none_are_right(p):
+    emma = p.put("Emma")
+    for tried in ([], None, CAT, ["", "", ""]):
+        assert not p.confirm("hive:7", emma, tried)
+    p.set_pictures(emma, CAT)
+    p.set_pictures(emma, None)
+    assert not p.confirm("hive:7", emma, CAT)
+
+
+def test_a_grown_up_says_so(t):
+    emma = t.people.put("Emma")
+    ask(t, "vouch", {"device": "hive:7", "id": emma})
+    assert say(t, "hello")["auth_level"] == CONFIRMED
+
+
+def test_a_satellite_speaks_only_for_itself(t):
+    emma = t.people.put("Emma")
+    for what in ("get", "set", "remove", "pictures.set", "device.set", "vouch"):
+        assert ask(t, what, {"id": emma, "device": "hive:8", "name": "x", "pictures": CAT}, KITCHEN) == \
+            {"ok": False, "error": "not from a satellite"}, what
+    assert t.people.all()[0]["name"] == "Emma" and t.people.data["devices"] == {}
+    ask(t, "here.set", {"id": emma, "device": "hive:8"}, KITCHEN)            # its own place, not the one it names
+    assert say(t, "hello")["auth_level"] == SAID and say(t, "hello", TABLET)["auth_level"] == NOBODY
+    assert ask(t, "here.set", {"id": emma}, "a::8::b::c::d")["ok"] is False
+    got = ask(t, "here.get", {}, KITCHEN)
+    assert got["name"] == "Emma" and [q["name"] for q in got["people"]] == ["Emma"]
+
+
+# ---- the list -----------------------------------------------------------------------------------
+
+def test_people_are_kept_and_deleted_whole(p, clock):
+    emma = p.put("  Emma  ", role="child", picture="cat")
+    p.set_device("hive:8", emma)
+    p.set_pictures(emma, CAT)
+    again = People(p.path)
+    assert again.all() == [{"id": emma, "name": "Emma", "role": "child", "picture": "cat", "pictures": True}]
+    assert stat.S_IMODE(os.stat(p.path).st_mode) == 0o600
+    p.put("Emma K", emma)
+    assert p.all()[0]["name"] == "Emma K" and p.all()[0]["pictures"]
+    p.arrive("hive:7", emma)
+    assert p.remove(emma) and not p.remove(emma)
+    assert p.here("hive:7")["level"] == p.here("hive:8")["level"] == NOBODY
+    assert json.load(open(p.path)) == {"people": {}, "devices": {}}
+
+
+def test_what_isnt_right_is_said_and_changes_nothing(t):
+    emma = t.people.put("Emma")
+    before = open(t.people.path).read()
+    for what, data in (("set", {}), ("set", {"name": " "}), ("set", {"id": "nobody", "name": "x"}), ("set", {"name": "x", "role": "king"}),
+                       ("pictures.set", {"id": emma, "pictures": ["cat"]}), ("pictures.set", {"id": "nobody", "pictures": CAT}),
+                       ("device.set", {"device": "hive:7", "id": "nobody"}), ("vouch", {"id": "nobody"}), ("remove", {"id": "nobody"}),
+                       ("confirm", {"id": "nobody", "pictures": CAT})):
+        assert ask(t, what, data)["ok"] is False, (what, data)
+    assert open(t.people.path).read() == before
+
+
+@pytest.mark.parametrize("text", ["{half", "[]", '{"people": 5}', '"x"'])
+def test_with_a_broken_file_nobody_is_trusted_and_it_isnt_written_over(tmp_path, text):
+    f = tmp_path / "people.json"
+    f.write_text(text)
+    t = PeopleTransformer(config={"file": str(f)})
+    t.bind(FakeBus())
+    t.sent = []
+    t.bus.on("message", lambda m: t.sent.append(Message.deserialize(m)))
+    assert say(t, "hello", auth_level=5, user_id="x")["auth_level"] == NOBODY
+    assert ask(t, "set", {"name": "Emma"}) == {"ok": False, "error": "could not save"}
+    assert f.read_text() == text
+
+
+# ---- in ovos-core ----------------------------------------------------------------------------------
+
+def test_in_ovos_core(tmp_path, monkeypatch):
+    """A satellite's sentences through ovos-core's own intent service."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    from ovos_config import Configuration
+    from ovos_core.intent_services.service import IntentService
+    conf = {"lang": "en-US", "intents": {"pipeline": ["ovos-people-pipeline-plugin"]},
+            "utterance_transformers": {"ovos-people-plugin": {"file": str(tmp_path / "people.json")}}}
+    monkeypatch.setitem(Configuration(), "utterance_transformers", conf["utterance_transformers"])
+    monkeypatch.setitem(Configuration(), "intents", conf["intents"])
+    bus, sent = FakeBus(), []
+    service = IntentService(bus, config=conf["intents"])
+    bus.on("message", lambda m: sent.append(Message.deserialize(m)))
+    ours = next(m for m in service.utterance_plugins.plugins if m.name == "ovos-people-plugin")
+    ours.people.put("Emma")
+
+    def heard(text):
+        sent.clear()
+        service.handle_utterance(Message("recognizer_loop:utterance", {"utterances": [text], "lang": "en-US"},
+                                         {"peer": KITCHEN, "source": KITCHEN, "auth_level": 5, "user_name": "Emma",
+                                          "session": {"session_id": "s1", "site_id": "kitchen"}}))
+        for _ in range(50):
+            if any("handled" in m.msg_type for m in sent):
+                break
+            time.sleep(0.05)
+        return sent
+    out = heard("it's Emma now")
+    spoken = [m for m in out if m.msg_type in ("speak", "ovos.utterance.speak")]
+    assert spoken and spoken[0].data["utterance"] == "Hi Emma."
+    assert KITCHEN in (spoken[0].context.get("destination") or [])
+    assert spoken[0].context["auth_level"] == SAID
+    assert not [m for m in out if "play_sound" in m.msg_type]
+    out = heard("I'm done")
+    assert [m for m in out if m.msg_type in ("speak", "ovos.utterance.speak")][0].data["utterance"] == "Bye Emma."
+    out = heard("purple monkey dishwasher")
+    assert out and not [m for m in out if m.msg_type in ("speak", "ovos.utterance.speak")]
+    assert all(m.context.get("auth_level", 0) == 0 for m in out if m.msg_type != "recognizer_loop:utterance")

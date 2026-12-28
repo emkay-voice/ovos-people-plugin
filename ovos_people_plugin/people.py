@@ -1,0 +1,199 @@
+"""The people of a house, and who is at each device now.
+
+Kept in one JSON file:
+
+    {"people": {"3f9a": {"name": "Emma", "role": "child", "picture": "cat", "secret": {…}}},
+     "devices": {"hive:7": "3f9a"}}
+
+Who is here *now* is only in memory: it wears off, and a restart forgets it.
+"""
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import threading
+import time
+from typing import List, Optional
+
+#: how sure we are, in OVOS-USER-ID-1's levels
+NOBODY, SAID, OWN_DEVICE, CONFIRMED = 0, 2, 3, 5
+ROLES = ("grown-up", "child")
+PICTURES = 3                    # so many, in the right order
+TRIES = 5                       # wrong ones, before it takes a break
+WAIT, WAIT_MOST = 60, 15 * 60   # seconds; twice as long each time
+
+
+def default_path() -> str:
+    base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, "ovos-people-plugin", "people.json")
+
+
+def _hash(pictures: List[str], salt: str) -> str:
+    word = "\n".join(pictures).encode()
+    return hashlib.scrypt(word, salt=bytes.fromhex(salt), n=2 ** 14, r=8, p=1).hex()
+
+
+def _same(name: str) -> str:
+    return " ".join((name or "").casefold().split())
+
+
+class People:
+    def __init__(self, path: Optional[str] = None, minutes: float = 10, clock=time.monotonic):
+        self.path = path or default_path()
+        self.minutes, self._clock = minutes, clock
+        self._lock = threading.RLock()
+        self._here = {}         # device -> [person id, level, when something was last said]
+        self._wrong = {}        # (device, person id) -> [wrong tries, no more before]
+        self.broken = None      # why the file can't be read: then nobody is known, and it isn't written over
+        self.data = self._read()
+
+    def _read(self) -> dict:
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            return {"people": dict(data.get("people") or {}), "devices": dict(data.get("devices") or {})}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            self.broken = str(e) or type(e).__name__
+        return {"people": {}, "devices": {}}
+
+    def _save(self):
+        if self.broken:
+            raise OSError(f"{self.path} can't be read: {self.broken}")
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(self.data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self.path)
+
+    def _known(self, person: Optional[str]) -> dict:
+        if person not in self.data["people"]:
+            raise KeyError("nobody has that id")
+        return self.data["people"][person]
+
+    # ---- the people ------------------------------------------------------------
+    def __bool__(self):
+        """Is there a list? One that can't be read is one: nobody can be confirmed, rather than everybody trusted."""
+        return bool(self.data["people"] or self.broken)
+
+    def all(self) -> List[dict]:
+        """Everybody, without their secrets: ``pictures`` is only whether there are any."""
+        with self._lock:
+            return [{"id": i, "name": p["name"], "role": p.get("role") or "child", "picture": p.get("picture") or "",
+                     "pictures": bool(p.get("secret"))} for i, p in self.data["people"].items()]
+
+    def name(self, person: Optional[str]) -> Optional[str]:
+        return (self.data["people"].get(person) or {}).get("name")
+
+    def named(self, name: str) -> List[str]:
+        """The ids of everybody called ``name`` – a class can have two Emmas."""
+        return [i for i, p in list(self.data["people"].items()) if _same(p["name"]) == _same(name)]
+
+    def put(self, name: Optional[str] = None, person: Optional[str] = None, role: Optional[str] = None,
+            picture: Optional[str] = None) -> str:
+        """Somebody new, or changed. Their id."""
+        name = " ".join((name or "").split())
+        if not name and not person:
+            raise ValueError("a name is needed")
+        if role is not None and role not in ROLES:
+            raise ValueError(f"role is one of {', '.join(ROLES)}")
+        with self._lock:
+            if person:
+                p = self._known(person)
+            else:
+                person = secrets.token_hex(4)
+                p = self.data["people"][person] = {}
+            p.update({k: v for k, v in (("name", name), ("role", role), ("picture", picture)) if v})
+            self._save()
+        return person
+
+    def remove(self, person: str) -> bool:
+        with self._lock:
+            if self.data["people"].pop(person, None) is None:
+                return False
+            self.data["devices"] = {d: i for d, i in self.data["devices"].items() if i != person}
+            self._here = {d: h for d, h in self._here.items() if h[0] != person}
+            self._wrong = {k: v for k, v in self._wrong.items() if k[1] != person}
+            self._save()
+        return True
+
+    def set_device(self, device: str, person: Optional[str]):
+        """Whose device it is. None: everybody's."""
+        with self._lock:
+            if person:
+                self._known(person)
+                self.data["devices"][device] = person
+            else:
+                self.data["devices"].pop(device, None)
+            self._save()
+
+    # ---- three pictures in the right order -----------------------------------------
+    def set_pictures(self, person: str, pictures: Optional[List[str]]):
+        if pictures and (len(pictures) != PICTURES or not all(isinstance(x, str) and x for x in pictures)):
+            raise ValueError(f"{PICTURES} pictures are needed")
+        with self._lock:
+            p = self._known(person)
+            p.pop("secret", None)
+            if pictures:
+                salt = secrets.token_hex(16)
+                p["secret"] = {"salt": salt, "hash": _hash(pictures, salt)}
+            self._wrong = {k: v for k, v in self._wrong.items() if k[1] != person}
+            self._save()
+
+    def wait(self, device: str, person: str) -> int:
+        """Seconds before the pictures can be tried again at this device."""
+        return max(0, int(self._wrong.get((device, person), [0, 0])[1] - self._clock() + 0.999))
+
+    def confirm(self, device: str, person: str, pictures: List[str]) -> bool:
+        """Three pictures tapped at a device. There aren't many ways to pick
+        three, so what keeps guessing out is the waiting."""
+        with self._lock:
+            secret = self._known(person).get("secret")
+            if not secret or self.wait(device, person):
+                return False
+            if isinstance(pictures, list) and len(pictures) == PICTURES and all(isinstance(x, str) for x in pictures) \
+                    and hmac.compare_digest(_hash(pictures, secret["salt"]), secret["hash"]):
+                self._wrong.pop((device, person), None)
+                self.arrive(device, person, CONFIRMED)
+                return True
+            tries = self._wrong.setdefault((device, person), [0, 0])
+            tries[0] += 1
+            if tries[0] >= TRIES:
+                tries[1] = self._clock() + min(WAIT * 2 ** (tries[0] - TRIES), WAIT_MOST)
+            return False
+
+    # ---- who is here now ----------------------------------------------------------------
+    def arrive(self, device: str, person: str, level: int = SAID):
+        with self._lock:
+            self._known(person)
+            if self.data["devices"].get(device) == person and level < OWN_DEVICE:
+                self._here.pop(device, None)        # back to whose it is
+                return
+            now = self.here(device)
+            if now["id"] == person and now["level"] > level:
+                return                              # said again: no less sure than before
+            self._here[device] = [person, level, self._clock()]
+
+    def leave(self, device: str) -> bool:
+        """"I'm done": the device is everybody's again, or its owner's."""
+        with self._lock:
+            return self._here.pop(device, None) is not None
+
+    def here(self, device: Optional[str], heard: bool = False) -> dict:
+        """{"id", "name", "level"} of who is at a device. ``heard``: something was
+        said there now, so it hasn't been quiet."""
+        with self._lock:
+            now = self._here.get(device)
+            if now and self._clock() - now[2] > self.minutes * 60:
+                del self._here[device]
+                now = None
+            if now:
+                if heard:
+                    now[2] = self._clock()
+                return {"id": now[0], "name": self.name(now[0]), "level": now[1]}
+            owner = self.data["devices"].get(device)
+            if owner in self.data["people"]:
+                return {"id": owner, "name": self.name(owner), "level": OWN_DEVICE}
+            return {"id": None, "name": None, "level": NOBODY}

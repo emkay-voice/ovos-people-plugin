@@ -1,0 +1,76 @@
+# The bus messages this repo sends and hears – read by the Emkay technical manual
+# (emkay.ai/technical-manual), format: github.com/emkay-voice/design/blob/main/guide/bus.md
+
+about: 'A message that came through HiveMind (it has a peer in its context) may only use here.get, here.set and
+  confirm, and only for the device it came from. A device is hive:<client id>, or local.'
+emits:
+  mycroft.skill.handler.complete:
+    when: the handler's done-signal, so OVOS ends the utterance (ovos.utterance.handled)
+    data: '{name}'
+  mycroft.skill.handler.start:
+    when: hello or goodbye is about to be said
+    data: '{name}'
+  ovos.people.here.changed:
+    when: somebody else is at a device now, or nobody
+    data: '{device, id, name, level}'
+    owner: emkay
+  ovos.people.which:
+    when: '"it''s Emma" was said, and there are two: a screen can show who to choose between'
+    data: '{device, people: [{id, name, role, picture, pictures}]}'
+    owner: emkay
+  speak:
+    when: says hello to somebody, and goodbye
+    data: '{utterance, lang, expect_response, meta}'
+listens:
+  ovos-people-plugin:say:
+    does: says hello or goodbye – the pipeline's own match
+    data: '{answer, lang}'
+  ovos.people.confirm:
+    does: tries three pictures; right, and the device is that person's, confirmed
+    data: '{id, pictures}'
+    reply: '{ok, wait} – wait: seconds before it can be tried again here'
+    owner: emkay
+  ovos.people.device.set:
+    does: says whose device it is; no id, and it is everybody's
+    data: '{device, id}'
+    reply: '{ok, error?}'
+    group: admin
+    owner: emkay
+  ovos.people.get:
+    does: answers with everybody, without their secrets, and whose device is whose
+    reply: '{ok, people: [{id, name, role, picture, pictures}], devices: {device: id}}'
+    group: admin
+    owner: emkay
+  ovos.people.here.get:
+    does: answers who is at a device, how sure that is, and who can be chosen
+    reply: '{ok, id, name, level, people}'
+    owner: emkay
+  ovos.people.here.set:
+    does: a tap on somebody's picture, no more than saying it; no id, and they are done
+    data: '{id}'
+    reply: '{ok, id, name, level, error?}'
+    owner: emkay
+  ovos.people.pictures.set:
+    does: gives somebody their three pictures; none, and they have none
+    data: '{id, pictures}'
+    reply: '{ok, error?}'
+    group: admin
+    owner: emkay
+  ovos.people.remove:
+    does: deletes somebody, with their pictures and devices
+    data: '{id}'
+    reply: '{ok}'
+    group: admin
+    owner: emkay
+  ovos.people.set:
+    does: adds somebody, or changes them when there is an id
+    data: '{id, name, role, picture}'
+    reply: '{ok, id, error?}'
+    group: admin
+    owner: emkay
+  ovos.people.vouch:
+    does: a grown-up says who is at a device, and it is confirmed
+    data: '{device, id}'
+    reply: '{ok, error?}'
+    group: admin
+    owner: emkay
