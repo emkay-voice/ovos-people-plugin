@@ -413,7 +413,7 @@ def test_it_understands_the_house_s_people_and_the_house_knows(both):
     ctx = say(phone, "det er Andreas", None, "da-DK")
     assert (ctx["auth_level"], ctx["user_name"], ctx[ANSWER]) == (SAID, "Andreas", "Hej Andreas.")
     assert house.people.here("peer:tab1") == phone.people.here("local")
-    say(phone, "I'm done", None)
+    assert say(phone, "I'm done", None) == {"lang": "en-US", ANSWER: "Bye Andreas."}
     assert house.people.here("peer:tab1")["id"] is None
 
 
