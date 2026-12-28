@@ -355,3 +355,143 @@ def test_in_ovos_core(tmp_path, monkeypatch):
     out = heard("purple monkey dishwasher")
     assert out and not [m for m in out if m.msg_type in ("speak", "ovos.utterance.speak")]
     assert all(m.context.get("auth_level", 0) == 0 for m in out if m.msg_type != "recognizer_loop:utterance")
+
+
+# ---- a device that thinks for itself, in a house -------------------------------------------
+
+class Link:
+    """What ovos-PHAL-plugin-peers does between two buses: the requests one way, the answers and the events back."""
+    CONTRACT = ("ovos.people.house.get", "ovos.people.house.here.set")
+
+    def __init__(self, house, phone):
+        self.house, self.phone, self.up, self.crossed = house.bus, phone.bus, True, []
+        for name in self.CONTRACT:
+            self.phone.on(name, self.ask)
+            self.house.on(f"{name}.response", self.answer)
+        self.house.on("ovos.people.house.changed", self.event)
+
+    def ask(self, m):
+        if "peers" in m.context:
+            return
+        self.crossed.append(m)
+        if self.up:
+            self.house.emit(Message(m.msg_type, m.data, {**m.context, "peers": {"from": "tab1", "request": "r1"}}))
+        else:
+            self.phone.emit(m.response({"ok": False, "error": {"code": "peer_unavailable"}}))
+
+    def answer(self, m):
+        if (m.context.get("peers") or {}).get("from") == "tab1":
+            self.phone.emit(Message(m.msg_type, m.data, {"skill_id": "ovos-people-plugin", "peers": {"from": "house"}}))
+
+    def event(self, m):
+        if self.up and "peers" not in m.context:
+            self.phone.emit(Message(m.msg_type, m.data, {"peers": {"from": "house"}}))
+
+    def joined(self, house=True):
+        self.phone.emit(Message("ovos.peers.changed", {"borrowing": {"ovos.people.house": "house"} if house else {}}))
+
+
+@pytest.fixture
+def both(tmp_path, clock):
+    made = []
+    for name in ("house", "phone"):
+        t = PeopleTransformer(config={"file": str(tmp_path / name / "people.json")})
+        t.people._clock = clock
+        t.bind(FakeBus())
+        t.sent = []
+        t.bus.on("message", lambda m, t=t: t.sent.append(Message.deserialize(m)))
+        made.append(t)
+    link = Link(*made)
+    made[0].bus.emit(Message("ovos.people.set", {"name": "Andreas"}))
+    made[0].bus.emit(Message("ovos.people.set", {"name": "Sonia", "picture": "dog"}))
+    return (*made, link)
+
+
+def test_it_understands_the_house_s_people_and_the_house_knows(both):
+    house, phone, link = both
+    link.joined()
+    ctx = say(phone, "det er Andreas", None, "da-DK")
+    assert (ctx["auth_level"], ctx["user_name"], ctx[ANSWER]) == (SAID, "Andreas", "Hej Andreas.")
+    assert house.people.here("peer:tab1") == phone.people.here("local")
+    say(phone, "I'm done", None)
+    assert house.people.here("peer:tab1")["id"] is None
+
+
+def test_until_somebody_says_so_it_is_as_it_was(both):
+    _, phone, link = both
+    link.joined()
+    assert say(phone, "what time is it", None, auth_level=5) == {"lang": "en-US"}
+
+
+def test_the_house_says_whose_it_is_and_who_is_there(both):
+    house, phone, link = both
+    link.joined()
+    andreas, sonia = (house.people.named(n)[0] for n in ("Andreas", "Sonia"))
+    ask(house, "device.set", {"device": "peer:tab1", "id": andreas})
+    assert phone.people.here("local") == {"id": andreas, "name": "Andreas", "level": OWN_DEVICE}
+    ask(house, "vouch", {"device": "peer:tab1", "id": sonia})
+    assert phone.people.here("local") == {"id": sonia, "name": "Sonia", "level": CONFIRMED}
+    ask(house, "here.set", {"device": "peer:tab1"})
+    assert phone.people.here("local")["id"] == andreas
+    ask(house, "vouch", {"device": "peer:another", "id": sonia})
+    assert phone.people.here("local")["id"] == andreas
+
+
+def test_the_list_follows_the_house_s(both):
+    house, phone, link = both
+    link.joined()
+    ask(house, "set", {"name": "Peter"})
+    assert say(phone, "it's Peter now", None)["user_name"] == "Peter"
+    ask(house, "remove", {"id": house.people.named("Peter")[0]})
+    assert "user_name" not in say(phone, "it's Peter now", None)
+    # only the house changes it
+    assert not ask(phone, "remove", {"id": phone.people.named("Sonia")[0]})["ok"]
+    assert not phone.people.data["people"]
+
+
+def test_out_of_reach_it_still_knows_them_and_out_of_the_house_it_doesn_t(both, tmp_path, clock):
+    house, phone, link = both
+    link.joined()
+    link.up = False
+    link.joined()
+    link.joined(house=False)
+    again = PeopleTransformer(config={"file": str(tmp_path / "phone" / "people.json")})
+    assert say(again, "it's Sonia", None)["user_name"] == "Sonia"
+    phone.bus.emit(Message("ovos.peers.get.response", {"borrowing": {}, "house": True}))
+    assert phone.people.named("Sonia")
+    phone.bus.emit(Message("ovos.peers.get.response", {"borrowing": {}, "house": False}))
+    assert not phone.people and not (tmp_path / "phone" / "house.json").exists()
+
+
+def test_where_the_list_is_not_for_everybody_it_only_knows_its_own(both):
+    house, phone, link = both
+    house.config["show_people"] = False
+    link.joined()
+    assert not phone.people.all()
+    ask(house, "device.set", {"device": "peer:tab1", "id": house.people.named("Andreas")[0]})
+    assert [p["name"] for p in phone.people.all()] == ["Andreas"]
+
+
+def test_the_house_isn_t_asked_by_others(both):
+    house, phone, link = both
+    house.sent.clear()
+    for context in ({}, {"peer": KITCHEN}, {"peer": KITCHEN, "peers": {"from": "tab1"}}, {"peers": {"from": "a b"}}):
+        house.bus.emit(Message("ovos.people.house.get", {}, context))
+        house.bus.emit(Message("ovos.people.house.here.set", {"id": house.people.named("Sonia")[0]}, context))
+    assert not any(m.data["ok"] for m in house.sent if m.msg_type.endswith(".response"))
+    assert not house.people._here
+    # and a device that thinks for itself can't do what the house's page does
+    house.sent.clear()
+    house.bus.emit(Message("ovos.people.set", {"name": "Me"}, {"peers": {"from": "tab1"}}))
+    assert not house.people.named("Me")
+
+
+def test_the_house_doesn_t_forget_who_is_still_talking(both, clock):
+    house, phone, link = both
+    link.joined()
+    say(phone, "it's Sonia", None)
+    for _ in range(4):
+        clock.now += 8 * 60
+        phone._told = -1e9
+        say(phone, "what time is it", None)
+    assert house.people.here("peer:tab1")["name"] == "Sonia"

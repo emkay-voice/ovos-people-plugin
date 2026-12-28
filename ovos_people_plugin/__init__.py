@@ -12,9 +12,14 @@ With nobody on the list it takes the three away and does nothing else.
 
 ``PeoplePipeline`` answers "it's Emma now" and "I'm done", so no skill has to
 understand them.
+
+A device that thinks for itself, and is part of a house, has the house's people too:
+it borrows them through ovos-PHAL-plugin-peers (``ovos.people.house.…``), and hears
+"it's Emma now" by itself. The house is told who is there.
 """
 import os
 import re
+import time
 import weakref
 from os.path import dirname, isfile, join
 from typing import List, Optional, Tuple
@@ -24,15 +29,15 @@ from ovos_plugin_manager.templates.pipeline import IntentHandlerMatch, PipelineP
 from ovos_plugin_manager.templates.transformers import UtteranceTransformer
 from ovos_utils.log import LOG
 
-from .people import CONFIRMED, SAID, People
+from .people import CONFIRMED, LOCAL, SAID, People
 
 NAME = "ovos-people-plugin"
 LOCALE = join(dirname(__file__), "locale")
 KEYS = ("auth_level", "user_id", "user_name")
 #: what PeoplePipeline has to say, from the transformer
 ANSWER = "people_answer"
-#: a device with its own brain: nobody is between it and the bus
-LOCAL = "local"
+#: what crosses between a house and a device that thinks for itself
+HOUSE = "ovos.people.house"
 
 
 # ovos-core's alpha gives a transformer the bus, its stable release doesn't. A
@@ -48,10 +53,18 @@ def device_of(context: Optional[dict]) -> Optional[str]:
     hivemind-core sets ``peer`` on everything a satellite sends:
     ``<user agent>::<client id>::<client name>::<session id>``. The first and the last
     are the satellite's own words, so one with "::" in them could look like another
-    device: only exactly four parts is a device we know. None is one we don't."""
+    device: only exactly four parts is a device we know. None is one we don't.
+
+    One that thinks for itself comes through ovos-PHAL-plugin-peers, which writes who
+    it was in ``peers`` – unless the message came through HiveMind, where it can only
+    be the satellite's own words."""
     peer = (context or {}).get("peer")
     if peer is None:
-        return LOCAL
+        peers = (context or {}).get("peers")
+        if peers is None:
+            return LOCAL
+        other = peers.get("from") if isinstance(peers, dict) else None
+        return f"peer:{other}" if isinstance(other, str) and re.fullmatch(r"[\w-]{1,64}", other) else None
     parts = peer.split("::") if isinstance(peer, str) else []
     return f"hive:{int(parts[1])}" if len(parts) == 4 and re.fullmatch(r"[0-9]{1,9}", parts[1]) else None
 
@@ -77,6 +90,9 @@ class PeopleTransformer(UtteranceTransformer):
         self.people = People(self.config.get("file") or None, float(self.config.get("minutes", 10)))
         if self.people.broken:
             LOG.error(f"{self.name}: nobody is known, {self.people.path} can't be read: {self.people.broken}")
+        self._house_device = None       # what the house calls this device
+        self._follow = False            # the house said who is here: do as it says
+        self._told = 0
         _waiting.add(self)
         if _bus is not None and _bus() is not None:
             self.bind(_bus())
@@ -92,6 +108,11 @@ class PeopleTransformer(UtteranceTransformer):
                               ("here.set", self.handle_here_set), ("confirm", self.handle_confirm),
                               ("recognised", self.handle_recognised)):
             self.bus.on(f"ovos.people.{name}", handler)
+        for name, handler in ((f"{HOUSE}.get", self.handle_house_get), (f"{HOUSE}.here.set", self.handle_house_here_set),
+                              (f"{HOUSE}.get.response", self.handle_house), (f"{HOUSE}.changed", self.handle_house_changed),
+                              ("ovos.peers.changed", self.handle_peers), ("ovos.peers.get.response", self.handle_peers)):
+            self.bus.on(name, handler)
+        self.bus.emit(Message("ovos.peers.get", {}, {"skill_id": self.name}))     # in a house already?
 
     # ---- every sentence ----------------------------------------------------------
     def transform(self, utterances: List[str], context: dict = None) -> Tuple[List[str], dict]:
@@ -105,6 +126,14 @@ class PeopleTransformer(UtteranceTransformer):
         context.update(auth_level=0, user_id=None, user_name=None)
         answer = self._hear(utterances, device, context.get("lang")) if device else None
         who = self.people.here(device, heard=True)
+        if not who["id"] and not self.people.data["people"] and not self.people.broken:
+            # the list is the house's, and this may well be somebody's own phone: until
+            # somebody says who they are, it is as it was before
+            for key in KEYS:
+                context.pop(key, None)
+            return utterances, context
+        if self.people.borrowed(who["id"]) and time.monotonic() - self._told > self.people.minutes * 30:
+            self._tell_house(who["id"])          # still here: the house forgets too
         context.update(auth_level=who["level"], user_id=who["id"], user_name=who["name"])
         if answer:
             context[ANSWER] = answer
@@ -142,12 +171,22 @@ class PeopleTransformer(UtteranceTransformer):
             self.bus.emit(Message(msg_type, {"device": device, **data}, {"skill_id": self.name}))
 
     def _changed(self, device: str):
+        """Somebody else is at a device. If it thinks for itself, it is told to look."""
         self._tell("ovos.people.here.changed", device, self.people.here(device))
+        if device.startswith("peer:"):
+            self._tell(f"{HOUSE}.changed", device, {})
+        elif device == LOCAL and self.people.house is not None:
+            here = self.people.here(device)
+            self._tell_house(here["id"] if self.people.borrowed(here["id"]) else None)
+
+    def _list_changed(self):
+        if self.bus is not None:
+            self.bus.emit(Message(f"{HOUSE}.changed", {}, {"skill_id": self.name}))
 
     @staticmethod
     def _from_outside(message) -> bool:
-        """Sent by a satellite. It may only speak for itself, whatever hivemind-core lets through."""
-        return "peer" in (message.context or {})
+        """Sent by another device. It may only speak for itself, whatever lets it through."""
+        return any(k in (message.context or {}) for k in ("peer", "peers"))
 
     def _device(self, message) -> Optional[str]:
         if self._from_outside(message):
@@ -171,18 +210,26 @@ class PeopleTransformer(UtteranceTransformer):
         self._answer(message, lambda d: {"people": self.people.all(), "devices": dict(self.people.data["devices"])})
 
     def handle_set(self, message):
-        self._answer(message, lambda d: {"id": self.people.put(d.get("name"), d.get("id"), d.get("manages"), d.get("picture"))})
+        def do(d):
+            person = self.people.put(d.get("name"), d.get("id"), d.get("manages"), d.get("picture"))
+            self._list_changed()
+            return {"id": person}
+        self._answer(message, do)
 
     def handle_remove(self, message):
         def do(d):
             ok = self.people.remove(d.get("id"))
             if ok:                           # a verifier forgets the face or the voice too
                 self.bus.emit(Message("ovos.people.removed", {"id": d["id"]}, {"skill_id": self.name}))
+                self._list_changed()
             return {"ok": ok}
         self._answer(message, do)
 
     def handle_pictures(self, message):
-        self._answer(message, lambda d: self.people.set_pictures(d.get("id"), d.get("pictures")))
+        def do(d):
+            self.people.set_pictures(d.get("id"), d.get("pictures"))
+            self._list_changed()
+        self._answer(message, do)
 
     def handle_device(self, message):
         """Whose device it is; no ``id``: everybody's."""
@@ -253,6 +300,93 @@ class PeopleTransformer(UtteranceTransformer):
                 self._changed(device)
             return {"ok": ok, "wait": self.people.wait(device, d.get("id"))}
         self._here(message, do)
+
+
+    # ---- in the house: a device that thinks for itself asks ---------------------------
+    def handle_house_get(self, message):
+        """The list, whose the device is, and who the house thinks is there. Where the list
+        isn't for everybody, only those two are on it."""
+        if not self._from_outside(message):
+            return                              # this device's own question, on its way to the house
+        device = device_of(message.context)
+
+        def do(d):
+            whose, here = self.people._whose(device), self.people.here(device)
+            people = [p for p in self.people.all() if self.config.get("show_people", True) or p["id"] in (whose, here["id"])]
+            return {"device": device, "people": people, "whose": whose, "here": here}
+        self._house_answer(message, device, do)
+
+    def handle_house_here_set(self, message):
+        """Somebody said there who they are, or that they are done."""
+        if not self._from_outside(message):
+            return
+        device = device_of(message.context)
+
+        def do(d):
+            before = self.people.here(device)
+            if d.get("id"):
+                self.people.arrive(device, d["id"], SAID)
+            else:
+                self.people.leave(device)
+            if self.people.here(device) != before:
+                self._changed(device)
+        self._house_answer(message, device, do)
+
+    def _house_answer(self, message, device, do):
+        def at_a_peer(d):
+            if not (device or "").startswith("peer:"):
+                raise ValueError("only for a device that thinks for itself")
+            return do(d)
+        self._answer(message, at_a_peer, inside_only=False)
+
+    # ---- on a device that thinks for itself: the house's people --------------------------
+    def _tell_house(self, person: Optional[str]):
+        self._told = time.monotonic()
+        self.bus.emit(Message(f"{HOUSE}.here.set", {"id": person}, {"skill_id": self.name}))
+
+    def handle_peers(self, message):
+        """What is borrowed changed. No house any more: nor its people."""
+        d = message.data or {}
+        if HOUSE in (d.get("borrowing") or {}):
+            self.bus.emit(Message(f"{HOUSE}.get", {}, {"skill_id": self.name}))
+        elif self.people.house is not None:
+            if "house" not in d:                # out of reach, or left? ovos.peers.changed doesn't say
+                self.bus.emit(Message("ovos.peers.get", {}, {"skill_id": self.name}))
+            elif not d["house"]:
+                self.people.borrow(None)
+                self._house_device = None
+
+    def handle_house_changed(self, message):
+        """The house's list is another one, or somebody was chosen there for this device."""
+        if "peers" not in (message.context or {}):
+            return
+        device = (message.data or {}).get("device")
+        if device and device != self._house_device:
+            return
+        self._follow = self._follow or bool(device)
+        self.bus.emit(Message(f"{HOUSE}.get", {}, {"skill_id": self.name}))
+
+    def handle_house(self, message):
+        d, peers = message.data or {}, (message.context or {}).get("peers")
+        if not isinstance(peers, dict) or "request" in peers:
+            return                              # not from the house: this is the house, answering another
+        if not d.get("ok") or not isinstance(d.get("people"), list):
+            return                              # no answer: what is known stays
+        before, follow, self._follow = self.people.here(LOCAL), self._follow, False
+        self._house_device = d.get("device")
+        try:
+            self.people.borrow(d["people"], d.get("whose"))
+        except (OSError, KeyError, TypeError) as e:
+            LOG.error(f"{self.name}: the house's people: {e}")
+            return
+        here = d.get("here") or {}
+        if follow:
+            if not here.get("id"):
+                self.people.leave(LOCAL)
+            elif here["id"] != before["id"] or (here.get("level") or 0) > before["level"]:
+                self.people.arrive(LOCAL, here["id"], here["level"])
+        if self.people.here(LOCAL) != before:
+            self._tell("ovos.people.here.changed", LOCAL, self.people.here(LOCAL))
 
 
 class PeoplePipeline(PipelinePlugin):
