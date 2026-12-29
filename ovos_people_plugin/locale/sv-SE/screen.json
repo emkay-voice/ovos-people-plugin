@@ -1,0 +1,13 @@
+{
+ "who": "Vem är här?",
+ "it_is": "Det är {name}",
+ "everybody": "Alla",
+ "say_name": "Säg ditt namn",
+ "close": "Stäng",
+ "sure": "Det är verkligen jag",
+ "is_it_you": "Är det du, {name}?",
+ "tap_three": "Tryck på dina tre bilder i rätt ordning",
+ "not_now": "Inte nu",
+ "wrong": "Det var inte rätt. Försök igen",
+ "wait": "För många försök. Vänta lite"
+}

@@ -73,11 +73,15 @@ def _plain(text: str) -> str:
     return " ".join(re.sub(r"[^\w']+", " ", (text or "").casefold().replace("’", "'")).split())
 
 
-def _lines(lang: Optional[str], name: str) -> List[str]:
+def folder_of(lang: Optional[str]) -> str:
+    """The texts' folder for a language, or for one close to it."""
     lang = (lang or "en-US").lower()
     folders = {d.lower(): d for d in sorted(os.listdir(LOCALE))}
-    folder = folders.get(lang) or next((d for low, d in folders.items() if low.split("-")[0] == lang.split("-")[0]), "en-US")
-    path = join(LOCALE, folder, name)
+    return folders.get(lang) or next((d for low, d in folders.items() if low.split("-")[0] == lang.split("-")[0]), "en-US")
+
+
+def _lines(lang: Optional[str], name: str) -> List[str]:
+    path = join(LOCALE, folder_of(lang), name)
     if not isfile(path):
         return []
     with open(path, encoding="utf-8") as f:
@@ -93,6 +97,8 @@ class PeopleTransformer(UtteranceTransformer):
         self._house_device = None       # what the house calls this device
         self._follow = False            # the house said who is here: do as it says
         self._told = 0
+        self.screen = None              # who it is, on the screen (screen.py)
+        self._house_asked = None        # what to do with the house's answer about three pictures
         _waiting.add(self)
         if _bus is not None and _bus() is not None:
             self.bind(_bus())
@@ -110,9 +116,16 @@ class PeopleTransformer(UtteranceTransformer):
             self.bus.on(f"ovos.people.{name}", handler)
         for name, handler in ((f"{HOUSE}.get", self.handle_house_get), (f"{HOUSE}.here.set", self.handle_house_here_set),
                               (f"{HOUSE}.get.response", self.handle_house), (f"{HOUSE}.changed", self.handle_house_changed),
+                              (f"{HOUSE}.confirm", self.handle_house_confirm),
+                              (f"{HOUSE}.confirm.response", self.handle_house_confirmed),
                               ("ovos.peers.changed", self.handle_peers), ("ovos.peers.get.response", self.handle_peers)):
             self.bus.on(name, handler)
         self.bus.emit(Message("ovos.peers.get", {}, {"skill_id": self.name}))     # in a house already?
+        try:
+            from .screen import Screen
+            self.screen = Screen(self)
+        except Exception as e:  # noqa: BLE001 - who it is can be said without a screen
+            LOG.warning(f"{self.name}: nothing on the screen: {e}")
 
     # ---- every sentence ----------------------------------------------------------
     def transform(self, utterances: List[str], context: dict = None) -> Tuple[List[str], dict]:
@@ -172,14 +185,21 @@ class PeopleTransformer(UtteranceTransformer):
 
     def _changed(self, device: str):
         """Somebody else is at a device. If it thinks for itself, it is told to look."""
-        self._tell("ovos.people.here.changed", device, self.people.here(device))
+        self._here_changed(device)
         if device.startswith("peer:"):
             self._tell(f"{HOUSE}.changed", device, {})
         elif device == LOCAL and self.people.house is not None:
             here = self.people.here(device)
             self._tell_house(here["id"] if self.people.borrowed(here["id"]) else None)
 
+    def _here_changed(self, device: str):
+        self._tell("ovos.people.here.changed", device, self.people.here(device))
+        if self.screen:
+            self.screen.changed(device)
+
     def _list_changed(self):
+        if self.screen:
+            self.screen.changed()
         if self.bus is not None:
             self.bus.emit(Message(f"{HOUSE}.changed", {}, {"skill_id": self.name}))
 
@@ -332,6 +352,19 @@ class PeopleTransformer(UtteranceTransformer):
                 self._changed(device)
         self._house_answer(message, device, do)
 
+    def handle_house_confirm(self, message):
+        """Three pictures tapped at a device that thinks for itself."""
+        if not self._from_outside(message):
+            return                              # this device's own question, on its way to the house
+        device = device_of(message.context)
+
+        def do(d):
+            ok = self.people.confirm(device, d.get("id"), d.get("pictures"))
+            if ok:
+                self._here_changed(device)
+            return {"ok": ok, "wait": self.people.wait(device, d.get("id"))}
+        self._house_answer(message, device, do)
+
     def _house_answer(self, message, device, do):
         def at_a_peer(d):
             if not (device or "").startswith("peer:"):
@@ -355,6 +388,8 @@ class PeopleTransformer(UtteranceTransformer):
             elif not d["house"]:
                 self.people.borrow(None)
                 self._house_device = None
+                if self.screen:
+                    self.screen.changed(LOCAL)
 
     def handle_house_changed(self, message):
         """The house's list is another one, or somebody was chosen there for this device."""
@@ -386,7 +421,24 @@ class PeopleTransformer(UtteranceTransformer):
             elif here["id"] != before["id"] or (here.get("level") or 0) > before["level"]:
                 self.people.arrive(LOCAL, here["id"], here["level"])
         if self.people.here(LOCAL) != before:
-            self._tell("ovos.people.here.changed", LOCAL, self.people.here(LOCAL))
+            self._here_changed(LOCAL)
+        elif self.screen:
+            self.screen.changed(LOCAL)          # the list may be another one
+
+    def ask_house(self, person: str, pictures: List[str], then):
+        """Three pictures tapped here, for somebody on the house's list: only the house knows if they are right."""
+        self._house_asked = (person, then)
+        self.bus.emit(Message(f"{HOUSE}.confirm", {"id": person, "pictures": pictures}, {"skill_id": self.name}))
+
+    def handle_house_confirmed(self, message):
+        peers = (message.context or {}).get("peers")
+        if not isinstance(peers, dict) or "request" in peers or not self._house_asked:
+            return
+        (person, then), self._house_asked = self._house_asked, None
+        d = message.data or {}
+        if d.get("ok") is True and self.people.borrowed(person):
+            self.people.arrive(LOCAL, person, CONFIRMED)
+        then(d)
 
 
 class PeoplePipeline(PipelinePlugin):

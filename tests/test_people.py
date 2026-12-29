@@ -361,7 +361,7 @@ def test_in_ovos_core(tmp_path, monkeypatch):
 
 class Link:
     """What ovos-PHAL-plugin-peers does between two buses: the requests one way, the answers and the events back."""
-    CONTRACT = ("ovos.people.house.get", "ovos.people.house.here.set")
+    CONTRACT = ("ovos.people.house.get", "ovos.people.house.here.set", "ovos.people.house.confirm")
 
     def __init__(self, house, phone):
         self.house, self.phone, self.up, self.crossed = house.bus, phone.bus, True, []
@@ -495,3 +495,22 @@ def test_the_house_doesn_t_forget_who_is_still_talking(both, clock):
         phone._told = -1e9
         say(phone, "what time is it", None)
     assert house.people.here("peer:tab1")["name"] == "Sonia"
+
+
+def test_three_pictures_on_a_phone_are_the_house_s_to_judge(both, monkeypatch):
+    house, phone, link = both
+    link.joined()
+    sonia = house.people.named("Sonia")[0]
+    house.bus.emit(Message("ovos.people.pictures.set", {"id": sonia, "pictures": ["cat", "boat", "moon"]}))
+    phone.screen._default_lang = lambda: "en-US"
+    phone.bus.emit(Message("ovos.gui-web.badge.get", {"id": "people"}))
+
+    def tapped(*names):
+        phone.bus.emit(Message("ovos-people-plugin.emkay-voice.sure"))
+        for name in names:
+            phone.bus.emit(Message("ovos-people-plugin.emkay-voice.picture", {"name": name}))
+        return phone.people.here("local")["level"], house.people.here("peer:tab1")["level"]
+    say(phone, "it's Sonia now", None)
+    assert tapped("cat", "cat", "cat") == (SAID, SAID)
+    assert tapped("cat", "boat", "moon") == (CONFIRMED, CONFIRMED)
+    assert say(phone, "hello", None)["auth_level"] == CONFIRMED
