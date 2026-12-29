@@ -5,6 +5,15 @@ about: 'A message from another device (through HiveMind it has a peer in its con
   it has peers) may only use here.get, here.set and confirm, and only for the device it came from. A device is
   hive:<client id>, peer:<device id>, or local.'
 emits:
+  hive.send.downstream:
+    when: 'the badge of a satellite is another one: to that satellite alone, as a screen on this device''s own bus would take it for its own'
+    data: '{msg_type, peer, payload}'
+  ovos.gui-web.badge:
+    when: 'this device''s screen has asked for it, and somebody else is here, or the list is another one: who it is, a faint somebody when nobody has said, and nothing without a list'
+    data: '{id: people, icon, label, title, quiet}'
+  ovos.people.house.confirm:
+    when: 'on a device that thinks for itself, three pictures were tapped for somebody on the house''s list'
+    data: '{id, pictures}'
   mycroft.skill.handler.complete:
     when: the handler's done-signal, so OVOS ends the utterance (ovos.utterance.handled)
     data: '{name}'
@@ -38,6 +47,35 @@ emits:
     when: says hello to somebody, and goodbye
     data: '{utterance, lang, expect_response, meta}'
 listens:
+  ovos.gui-web.badge.get:
+    does: 'a screen with the badge people in a corner asks what stands on it'
+    data: '{id}'
+  ovos.gui-web.badge.tap:
+    does: 'the badge was tapped: shows "Who is here?" there'
+    data: '{id}'
+  ovos-people-plugin.emkay-voice.person:
+    does: 'a tap on somebody on that page, no more than saying it; no id, and it is everybody''s'
+    data: '{id}'
+  ovos-people-plugin.emkay-voice.sure:
+    does: '"it really is me" on that page: shows the pictures to tap'
+  ovos-people-plugin.emkay-voice.picture:
+    does: 'one of the pictures was tapped; after three they are tried'
+    data: '{name}'
+  ovos-people-plugin.emkay-voice.close:
+    does: 'the page is closed, or "not now"'
+  ovos.people.confirm.ask:
+    does: 'a skill needs to be sure of whoever is at the device its message is about: shows the three pictures, when they have some and there is a screen'
+    reply: '{ok, shown, level} – shown: false, and nobody was asked'
+    owner: emkay
+  ovos.people.house.confirm:
+    does: 'in the house, tries three pictures tapped at a device that thinks for itself'
+    data: '{id, pictures}'
+    reply: '{ok, wait}'
+    owner: emkay
+  ovos.people.house.confirm.response:
+    does: 'on that device: right, and it is them, confirmed'
+    data: '{ok, wait}'
+    owner: emkay
   ovos-people-plugin:say:
     does: says hello or goodbye – the pipeline's own match
     data: '{answer, lang}'

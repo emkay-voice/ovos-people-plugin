@@ -1,0 +1,13 @@
+{
+ "who": "Wie is er?",
+ "it_is": "{name} is er",
+ "everybody": "Iedereen",
+ "say_name": "Zeg je naam",
+ "close": "Sluiten",
+ "sure": "Ik ben het echt",
+ "is_it_you": "Ben jij het, {name}?",
+ "tap_three": "Tik op je drie plaatjes, in de juiste volgorde",
+ "not_now": "Niet nu",
+ "wrong": "Dat was het niet. Probeer het nog eens",
+ "wait": "Te veel pogingen. Wacht even"
+}

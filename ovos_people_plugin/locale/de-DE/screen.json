@@ -1,0 +1,13 @@
+{
+ "who": "Wer ist da?",
+ "it_is": "{name} ist da",
+ "everybody": "Alle",
+ "say_name": "Sag deinen Namen",
+ "close": "Schließen",
+ "sure": "Ich bin es wirklich",
+ "is_it_you": "Bist du es, {name}?",
+ "tap_three": "Tippe auf deine drei Bilder, in der richtigen Reihenfolge",
+ "not_now": "Nicht jetzt",
+ "wrong": "Das war es nicht. Versuch es noch einmal",
+ "wait": "Zu viele Versuche. Warte ein bisschen"
+}

@@ -1,0 +1,13 @@
+{
+ "who": "Hvem er her?",
+ "it_is": "Det er {name}",
+ "everybody": "Alle",
+ "say_name": "Sig dit navn",
+ "close": "Luk",
+ "sure": "Det er rigtigt mig",
+ "is_it_you": "Er det dig, {name}?",
+ "tap_three": "Tryk på dine tre billeder i den rigtige rækkefølge",
+ "not_now": "Ikke nu",
+ "wrong": "Det var ikke rigtigt. Prøv igen",
+ "wait": "For mange forsøg. Vent lidt"
+}

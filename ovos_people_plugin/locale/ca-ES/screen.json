@@ -1,0 +1,13 @@
+{
+ "who": "Qui hi ha?",
+ "it_is": "Hi ha {name}",
+ "everybody": "Tothom",
+ "say_name": "Digues el teu nom",
+ "close": "Tanca",
+ "sure": "Soc jo de veritat",
+ "is_it_you": "Ets tu, {name}?",
+ "tap_three": "Toca les teves tres imatges en l'ordre correcte",
+ "not_now": "Ara no",
+ "wrong": "No era això. Torna-ho a provar",
+ "wait": "Massa intents. Espera una mica"
+}

@@ -1,0 +1,13 @@
+{
+ "who": "Who is here?",
+ "it_is": "{name} is here",
+ "everybody": "Everybody",
+ "say_name": "Say your name",
+ "close": "Close",
+ "sure": "It really is me",
+ "is_it_you": "Is it you, {name}?",
+ "tap_three": "Tap your three pictures, in the right order",
+ "not_now": "Not now",
+ "wrong": "That wasn't it. Try again",
+ "wait": "Too many tries. Wait a little"
+}

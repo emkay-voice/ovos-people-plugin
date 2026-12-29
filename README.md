@@ -3,7 +3,7 @@
 Who is talking to OpenVoiceOS, and how sure we are. For a device everybody shares: the one in the
 kitchen, in the classroom, in the meeting room or at the library. Made for [Emkay](https://emkay.ai), works on any OpenVoiceOS.
 
-This is an alpha, and no more than the part that knows. In [Emkay Home](https://github.com/emkay-voice/emkay-home)
+This is an alpha. In [Emkay Home](https://github.com/emkay-voice/emkay-home)
 it has a page: *Emkays* → *People*.
 
 ## The idea
@@ -64,6 +64,21 @@ one that says hello. Put `ovos-people-pipeline-plugin` first in the pipeline you
 ```
 
 Restart OpenVoiceOS afterwards. Nothing happens before there is somebody on the list.
+
+## On the screen
+
+With [ovos-gui-web](https://github.com/emkay-voice/ovos-gui-web) as the screen, put `badge:people` among its corners. Any distribution can:
+the screen only draws the badge, and this plugin says what is on it.
+
+- **The badge** shows who is here, with their picture. When nobody has said, it is a faint little group, and without a list it isn't there.
+- **A tap** asks *Who is here?* Tap yourself, or *Everybody* when you are done. That is no more than saying it.
+- **It really is me** shows sixteen pictures. Tap your three in the right order, and it is confirmed. The screen shows how many you
+  have tapped, and not which.
+- **A skill that needs to be sure** sends `ovos.people.confirm.ask`, and hears whether anybody was asked. *Not now* is a fine answer.
+
+With `show_people` off, nobody's name is shown but that of whoever is here, and you say yours.
+
+The three pictures are among these: cat, dog, fox, bear, rabbit, owl, fish, frog, flower, tree, sun, moon, star, boat, ball, book.
 
 ## Without the control panel
 
@@ -189,6 +204,7 @@ for the house: a message that came through HiveMind is refused.
 | `ovos.people.here.get` | |
 | `ovos.people.here.set` | `id` (none: I'm done) |
 | `ovos.people.confirm` | `id`, `pictures` |
+| `ovos.people.confirm.ask` | |
 
 ## How safe is it
 
