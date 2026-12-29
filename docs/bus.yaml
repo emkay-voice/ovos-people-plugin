@@ -5,6 +5,14 @@ about: 'A message from another device (through HiveMind it has a peer in its con
   it has peers) may only use here.get, here.set and confirm, and only for the device it came from. A device is
   hive:<client id>, peer:<device id>, or local.'
 emits:
+  gui.page.show:
+    when: '"Who is here?" or the three pictures, for the screen the tap came from'
+    data: '{page_names: [SYSTEM_page], persist}'
+  gui.value.set:
+    when: 'the same, just before: the page as data and what is on it'
+    data: '{page, people, pictures}'
+  mycroft.gui.screen.close:
+    when: 'somebody was chosen, confirmed, or closed the page'
   hive.send.downstream:
     when: 'the badge of a satellite is another one: to that satellite alone, as a screen on this device''s own bus would take it for its own'
     data: '{msg_type, peer, payload}'

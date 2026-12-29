@@ -10,7 +10,6 @@ import json
 from os.path import dirname, isfile, join
 from typing import List, Optional
 
-from ovos_bus_client.apis.gui import GUIInterface
 from ovos_bus_client.message import Message
 from ovos_utils.log import LOG
 
@@ -51,7 +50,6 @@ class Screen:
 
     def __init__(self, owner):
         self.owner = owner
-        self.gui = GUIInterface(PAGES, bus=owner.bus)
         self._picking = {}      # device -> [person, the pictures tapped so far]
         self._screens = {}      # satellite -> its peer, once its badge has asked
         self._asked = False     # is there a badge here?
@@ -125,9 +123,17 @@ class Screen:
     def _show(self, message: Message, page: List[dict], **values):
         """A page for whoever sent ``message`` – a reply, so it goes back there."""
         # both lists every time: what the page before had isn't this one's business
-        for key, value in {"people": [], "pictures": [], **values, "page": {"format": "ovos-page/1", "align": "top", "children": page}}.items():
-            self.gui[key] = value
-        self.gui.show_page("SYSTEM_page", override_idle=SHOWN)
+        self._gui(message, "gui.value.set", {"people": [], "pictures": [], **values,
+                                             "page": {"format": "ovos-page/1", "align": "top", "children": page}})
+        self._gui(message, "gui.page.show", {"page_names": ["SYSTEM_page"], "index": 0, "persist": SHOWN,
+                                             "__idle": SHOWN, "__animations": False})
+
+    def _gui(self, message: Message, msg_type: str, data: dict):
+        """OVOS-GUI-1's messages, sent on from ``message``. GUIInterface does it too, but not in OVOS' stable release:
+        there the page forgets who asked, and never reaches a satellite."""
+        m = message.forward(msg_type, {**data, "__from": PAGES})
+        m.context["skill_id"] = PAGES
+        self.owner.bus.emit(m)
 
     def show_people(self, message: Message):
         device = self._device_answered(message)
@@ -232,4 +238,4 @@ class Screen:
 
     def close(self, message: Message):
         LOG.debug(f"{self.owner.name}: the page is taken off")
-        self.gui.release()
+        self._gui(message, "mycroft.gui.screen.close", {"skill_id": PAGES})
