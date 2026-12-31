@@ -79,6 +79,8 @@ class Screen:
             return {"id": ID}
         here = people.here(device)
         p = next((q for q in people.all() if q["id"] == here["id"]), None)
+        if p is None and here["id"]:            # a guest: not on the list, but here
+            p = {"name": here["name"], "picture": ""}
         if p is None:
             return {"id": ID, "icon": EVERYBODY, "title": t["who"], "quiet": True}
         return {"id": ID, "icon": _face(p), "label": p["name"], "title": t["it_is"].replace("{name}", p["name"]), "quiet": False}

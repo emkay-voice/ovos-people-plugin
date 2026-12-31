@@ -2,11 +2,18 @@
 
 Kept in one JSON file:
 
-    {"people": {"3f9a": {"name": "Emma", "manages": false, "picture": "cat", "secret": {…}}},
+    {"people": {"3f9a": {"name": "Emma", "manages": false, "picture": "cat", "born": 2017,
+                         "added": "self", "secret": {…}}},
      "devices": {"hive:7": "3f9a"}}
 
 ``manages`` is whoever looks after the place and may settle things for the others: a
 parent, a teacher, the office manager, the librarian. It says nothing about age.
+
+``born`` is a year, so the age is still right next year. ``added`` is "self" for
+somebody who said "Hi, I'm Peter" and was remembered.
+
+A guest – somebody who said who they are, and didn't want to be remembered – is only
+in memory, at the device they are at, and gone when they are.
 
 Who is here *now* is only in memory: it wears off, and a restart forgets it.
 
@@ -14,10 +21,12 @@ A device that thinks for itself can borrow a house's list too (``borrow``). It i
 kept beside the file, in ``house.json``, for when the house can't be reached. Only
 the house changes it.
 """
+import datetime
 import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -34,6 +43,9 @@ LOCAL = "local"
 PICTURES = 3                    # so many, in the right order
 TRIES = 5                       # wrong ones, before it takes a break
 WAIT, WAIT_MOST = 60, 15 * 60   # seconds; twice as long each time
+#: a name somebody gives themselves: one or two words of letters
+NAME = re.compile(r"[^\W\d_][\w'-]{0,29}(?: [^\W\d_][\w'-]{0,29})?")
+OLDEST = 120
 
 
 def default_path() -> str:
@@ -44,6 +56,18 @@ def default_path() -> str:
 def _hash(pictures: List[str], salt: str) -> str:
     word = "\n".join(pictures).encode()
     return hashlib.scrypt(word, salt=bytes.fromhex(salt), n=2 ** 14, r=8, p=1).hex()
+
+
+def this_year() -> int:
+    return datetime.date.today().year
+
+
+def _born(born) -> Optional[int]:
+    if born is None:
+        return None
+    if isinstance(born, bool) or not isinstance(born, int) or not this_year() - OLDEST <= born <= this_year():
+        raise ValueError("born is a year")
+    return born
 
 
 def _same(name: str) -> str:
@@ -58,6 +82,8 @@ class People:
         self._here = {}         # device -> [person id, level, when something was last said]
         self._seen = {}         # device -> {verifier: (person id, when)}
         self._wrong = {}        # (device, person id) -> [wrong tries, no more before]
+        self._guests = {}       # person id -> name, of those here for now
+        self._added = {}        # device -> when somebody there last added themselves
         self.broken = None      # why the file can't be read: then nobody is known, and it isn't written over
         self.data = self._read()
         self._house_path = os.path.join(os.path.dirname(self.path), "house.json")
@@ -100,7 +126,8 @@ class People:
         """The house's list, as ``all()`` gives it there, and whose this device is. None: no house any more."""
         with self._lock:
             new = None if people is None else {
-                "people": {str(p["id"]): {k: p[k] for k in ("name", "manages", "picture", "pictures") if k in p} for p in people},
+                "people": {str(p["id"]): {k: p[k] for k in ("name", "manages", "picture", "pictures", "born", "added") if k in p}
+                       for p in people},
                 "whose": whose}
             if new == self.house:
                 return
@@ -135,38 +162,81 @@ class People:
     # ---- the people ------------------------------------------------------------
     def __bool__(self):
         """Is there a list? One that can't be read is one: nobody can be confirmed, rather than everybody trusted."""
-        return bool(self._everybody() or self.broken)
+        return bool(self._everybody() or self._guests or self.broken)
 
     def all(self) -> List[dict]:
-        """Everybody, without their secrets: ``pictures`` is only whether there are any."""
+        """Everybody, without their secrets: ``pictures`` is only whether there are any. Not the guests."""
         with self._lock:
+            year = this_year()
             return [{"id": i, "name": p["name"], "manages": bool(p.get("manages")), "picture": p.get("picture") or "",
-                     "pictures": bool(p.get("secret") or p.get("pictures"))} for i, p in self._everybody().items()]
+                     "pictures": bool(p.get("secret") or p.get("pictures")),
+                     "age": year - p["born"] if isinstance(p.get("born"), int) else None, "added": p.get("added") or ""}
+                    for i, p in self._everybody().items()]
 
     def name(self, person: Optional[str]) -> Optional[str]:
-        return (self._everybody().get(person) or {}).get("name")
+        return (self._everybody().get(person) or {}).get("name") or self._guests.get(person)
 
     def named(self, name: str) -> List[str]:
-        """The ids of everybody called ``name`` – a class can have two Emmas."""
-        return [i for i, p in self._everybody().items() if _same(p["name"]) == _same(name)]
+        """The ids of everybody called ``name`` – a class can have two Emmas. A guest only when nobody else is."""
+        return [i for i, p in self._everybody().items() if _same(p["name"]) == _same(name)] or \
+            [i for i, n in self._guests.items() if _same(n) == _same(name)]
 
     def put(self, name: Optional[str] = None, person: Optional[str] = None, manages: Optional[bool] = None,
-            picture: Optional[str] = None) -> str:
+            picture: Optional[str] = None, born: Optional[int] = None) -> str:
         """Somebody new, or changed. Their id."""
         name = " ".join((name or "").split())
         if not name and not person:
             raise ValueError("a name is needed")
         if manages is not None and not isinstance(manages, bool):
             raise ValueError("manages is true or false")
+        born = _born(born)
         with self._lock:
             if person:
                 p = self._known(person)
             else:
                 person = secrets.token_hex(4)
                 p = self.data["people"][person] = {}
-            p.update({k: v for k, v in (("name", name or None), ("manages", manages), ("picture", picture)) if v is not None})
+            p.update({k: v for k, v in (("name", name or None), ("manages", manages), ("picture", picture), ("born", born))
+                      if v is not None})
             self._save()
         return person
+
+    # ---- "Hi, I'm Peter" --------------------------------------------------------------
+    def may_add(self, device: str) -> bool:
+        """One new person at a device at a time, so a brother can't fill the list with nonsense."""
+        when = self._added.get(device)
+        return when is None or self._clock() - when >= self.minutes * 60
+
+    def add_self(self, device: str, name: str, born: Optional[int] = None) -> str:
+        """Somebody said who they are at a device, and wants to be remembered. Never one who looks
+        after the place, whatever age they said: that is given on the page."""
+        name = " ".join((name or "").split())
+        if not NAME.fullmatch(name):
+            raise ValueError("that isn't a name")
+        with self._lock:
+            if not self.may_add(device):
+                raise ValueError("somebody was just added there")
+            person = self.put(name, manages=False, born=born)
+            self.data["people"][person]["added"] = "self"
+            self._save()
+            self._added[device] = self._clock()
+            self.arrive(device, person, SAID)
+        return person
+
+    def guest(self, device: str, name: str) -> str:
+        """Somebody here for now, and forgotten when they are done."""
+        name = " ".join((name or "").split())
+        if not NAME.fullmatch(name):
+            raise ValueError("that isn't a name")
+        with self._lock:
+            person = f"guest-{secrets.token_hex(4)}"
+            self._guests[person] = name
+            self.arrive(device, person, SAID)
+        return person
+
+    def _forget_guests(self):
+        here = {h[0] for h in self._here.values()}
+        self._guests = {i: n for i, n in self._guests.items() if i in here}
 
     def remove(self, person: str) -> bool:
         with self._lock:
@@ -231,6 +301,7 @@ class People:
                 raise KeyError("nobody has that id")
             if self._whose(device) == person and level < OWN_DEVICE:
                 self._here.pop(device, None)        # back to whose it is
+                self._forget_guests()
                 return
             now = self.here(device)
             if now["id"] == person and now["level"] > level:
@@ -238,6 +309,7 @@ class People:
                     self._here[device][2] = self._clock()
                 return                              # said again: no less sure than before
             self._here[device] = [person, level, self._clock()]
+            self._forget_guests()
 
     def recognised(self, device: str, person: str, by: str, way: str) -> int:
         """Another plugin recognised somebody. How sure we are now, of whoever is here.
@@ -264,7 +336,9 @@ class People:
         """"I'm done": the device is everybody's again, or its owner's."""
         with self._lock:
             self._seen.pop(device, None)
-            return self._here.pop(device, None) is not None
+            gone = self._here.pop(device, None) is not None
+            self._forget_guests()
+            return gone
 
     def here(self, device: Optional[str], heard: bool = False) -> dict:
         """{"id", "name", "level"} of who is at a device. ``heard``: something was
@@ -273,6 +347,7 @@ class People:
             now = self._here.get(device)
             if now and self._clock() - now[2] > self.minutes * 60:
                 del self._here[device]
+                self._forget_guests()
                 now = None
             if now:
                 if heard:

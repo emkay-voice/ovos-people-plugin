@@ -13,12 +13,17 @@ With nobody on the list it takes the three away and does nothing else.
 ``PeoplePipeline`` answers "it's Emma now" and "I'm done", so no skill has to
 understand them.
 
+"Hi, I'm Peter", when there is no Peter, is a short talk: shall I remember you, and
+how old are you. "No", and Peter is a guest, forgotten when he is done. Only sentences
+that are clearly a name count (``intro.voc``), and ``new_people`` can turn it off.
+
 A device that thinks for itself, and is part of a house, has the house's people too:
 it borrows them through ovos-PHAL-plugin-peers (``ovos.people.house.…``), and hears
 "it's Emma now" by itself. The house is told who is there.
 """
 import os
 import re
+import threading
 import time
 import weakref
 from os.path import dirname, isfile, join
@@ -29,13 +34,17 @@ from ovos_plugin_manager.templates.pipeline import IntentHandlerMatch, PipelineP
 from ovos_plugin_manager.templates.transformers import UtteranceTransformer
 from ovos_utils.log import LOG
 
-from .people import CONFIRMED, LOCAL, SAID, People
+from .people import CONFIRMED, LOCAL, OLDEST, SAID, People, this_year
 
 NAME = "ovos-people-plugin"
 LOCALE = join(dirname(__file__), "locale")
 KEYS = ("auth_level", "user_id", "user_name")
 #: what PeoplePipeline has to say, from the transformer
 ANSWER = "people_answer"
+#: and whether it is a question, so the device listens for the answer
+LISTEN = "people_listen"
+#: seconds to answer "Shall I remember you?" or "How old are you?"
+MEETING = 60
 #: what crosses between a house and a device that thinks for itself
 HOUSE = "ovos.people.house"
 
@@ -73,6 +82,54 @@ def _plain(text: str) -> str:
     return " ".join(re.sub(r"[^\w']+", " ", (text or "").casefold().replace("’", "'")).split())
 
 
+_SLOT = "zqxnamezqx"
+_WORD = r"[^\W\d_][\w']*"
+
+
+def introduced(utterances: List[str], lang: Optional[str]) -> Optional[str]:
+    """The name in "my name is Peter" or "Hi, I'm Peter" – only sentences that are clearly a name,
+    so there will be no Hungry on the list. One or two words, none of them in ``notname.voc``."""
+    lines = _lines(lang, "intro.voc")
+    if not lines:
+        return None
+    nope = {_plain(w) for w in _lines(lang, "notname.voc")}
+    for line in lines:
+        pattern = re.escape(_plain(line.replace("{name}", _SLOT))).replace(_SLOT, f"({_WORD}(?: {_WORD})?)")
+        for u in utterances or ():
+            found = re.fullmatch(pattern, _plain(u))
+            if found:
+                words = found.group(1).split()
+                if all(w not in nope and len(w) > 1 for w in words) and len(found.group(1)) <= 30:
+                    return " ".join(w.title() for w in words)
+    return None
+
+
+def _answered(utterances: List[str], lang: Optional[str], voc: str) -> bool:
+    """The whole sentence is one of the lines, or begins with one of its single words: "yes please remember me"."""
+    lines = {_plain(x) for x in _lines(lang, voc)}
+    for u in utterances or ():
+        said = _plain(u)
+        if said in lines or (said.split() or [""])[0] in {x for x in lines if " " not in x}:
+            return True
+    return False
+
+
+def _age(utterances: List[str], lang: Optional[str]):
+    """How old, from "nine", "I'm 9" or "ni år". None: no number. False: one that can't be an age."""
+    try:
+        from ovos_number_parser import extract_number
+    except ImportError:                     # comes with ovos-workshop, but just in case
+        extract_number = None
+    for u in utterances or ():
+        n = extract_number(u, lang=lang or "en-US") if extract_number else None
+        if n is None or n is False:
+            digits = re.search(r"\d+", u or "")
+            n = int(digits.group()) if digits else None
+        if isinstance(n, (int, float)) and not isinstance(n, bool):
+            return int(n) if 1 <= n <= OLDEST else False
+    return None
+
+
 def folder_of(lang: Optional[str]) -> str:
     """The texts' folder for a language, or for one close to it."""
     lang = (lang or "en-US").lower()
@@ -99,6 +156,7 @@ class PeopleTransformer(UtteranceTransformer):
         self._told = 0
         self.screen = None              # who it is, on the screen (screen.py)
         self._house_asked = None        # what to do with the house's answer about three pictures
+        self._meeting = {}              # device -> {"name", "step": "remember" | "age", "lang", "tries", "timer"}
         _waiting.add(self)
         if _bus is not None and _bus() is not None:
             self.bind(_bus())
@@ -116,7 +174,7 @@ class PeopleTransformer(UtteranceTransformer):
             self.bus.on(f"ovos.people.{name}", handler)
         for name, handler in ((f"{HOUSE}.get", self.handle_house_get), (f"{HOUSE}.here.set", self.handle_house_here_set),
                               (f"{HOUSE}.get.response", self.handle_house), (f"{HOUSE}.changed", self.handle_house_changed),
-                              (f"{HOUSE}.confirm", self.handle_house_confirm),
+                              (f"{HOUSE}.confirm", self.handle_house_confirm), (f"{HOUSE}.add", self.handle_house_add),
                               (f"{HOUSE}.confirm.response", self.handle_house_confirmed),
                               ("ovos.peers.changed", self.handle_peers), ("ovos.peers.get.response", self.handle_peers)):
             self.bus.on(name, handler)
@@ -130,16 +188,22 @@ class PeopleTransformer(UtteranceTransformer):
     # ---- every sentence ----------------------------------------------------------
     def transform(self, utterances: List[str], context: dict = None) -> Tuple[List[str], dict]:
         context = context if context is not None else {}
-        for key in (*KEYS, ANSWER):          # whatever the sender says about itself
+        for key in (*KEYS, ANSWER, LISTEN):  # whatever the sender says about itself
             context.pop(key, None)
-        if not self.people:
-            return utterances, context
         device = device_of(context)
+        if not self.people and not self._may_meet(device):
+            return utterances, context
         # first unsure, then who it is: if anything goes wrong here, nobody is confirmed
         context.update(auth_level=0, user_id=None, user_name=None)
         answer = self._hear(utterances, device, context.get("lang")) if device else None
         if answer:
-            context[ANSWER] = answer
+            context[ANSWER], listen = answer if isinstance(answer, tuple) else (answer, False)
+            if listen:
+                context[LISTEN] = True
+        if not self.people:                 # nobody yet, and nobody was added
+            for key in KEYS:
+                context.pop(key, None)
+            return utterances, context
         who = self.people.here(device, heard=True)
         if not who["id"] and not self.people.data["people"] and not self.people.broken:
             # the list is the house's, and this may well be somebody's own phone: until
@@ -152,21 +216,27 @@ class PeopleTransformer(UtteranceTransformer):
         context.update(auth_level=who["level"], user_id=who["id"], user_name=who["name"])
         return utterances, context
 
-    def _hear(self, utterances: List[str], device: str, lang: Optional[str]) -> Optional[str]:
-        """"It's Emma now", "I'm done" – what to answer, or None when it was something else."""
+    def _hear(self, utterances: List[str], device: str, lang: Optional[str]):
+        """"It's Emma now", "Hi, I'm Peter", "I'm done" – what to answer, or None when it was something else.
+        A question is (what to say, True)."""
+        if device in self._meeting:
+            answer = self._meet(utterances, device, lang)
+            if answer:
+                return answer
         said = {_plain(u) for u in utterances or ()}
         everybody = self.people.all()
         for line in _lines(lang, "here.voc"):
             for p in everybody:
                 if _plain(line.replace("{name}", p["name"])) in said:
-                    ids = self.people.named(p["name"])
-                    if len(ids) > 1:         # two Emmas: a screen can ask which one
-                        if self.config.get("show_people", True):
-                            self._tell("ovos.people.which", device, {"people": [q for q in everybody if q["id"] in ids]})
-                        return self._line(lang, "which", p["name"])
-                    self.people.arrive(device, p["id"], SAID)
-                    self._changed(device)
-                    return self._line(lang, "hello", p["name"])
+                    return self._hello(device, p["name"], lang)
+        name = introduced(utterances, lang)
+        if name and self.people.named(name):
+            return self._hello(device, name, lang)
+        if name and self._may_meet(device):
+            if not self.people.may_add(device):
+                return self._line(lang, "later", name)
+            self._start(device, name, lang)
+            return self._line(lang, "meet", name), True
         if any(_plain(line) in said for line in _lines(lang, "done.voc")):
             name = self.people.here(device)["name"]
             if self.people.leave(device):
@@ -174,9 +244,92 @@ class PeopleTransformer(UtteranceTransformer):
                 return self._line(lang, "bye", name)
         return None
 
+    def _hello(self, device: str, name: str, lang: Optional[str]) -> str:
+        ids = self.people.named(name)
+        if len(ids) > 1:                     # two Emmas: a screen can ask which one
+            if self.config.get("show_people", True):
+                self._tell("ovos.people.which", device, {"people": [q for q in self.people.all() if q["id"] in ids]})
+            return self._line(lang, "which", name)
+        self.people.arrive(device, ids[0], SAID)
+        self._changed(device)
+        return self._line(lang, "hello", self.people.name(ids[0]))
+
     @staticmethod
     def _line(lang: Optional[str], key: str, name: Optional[str]) -> str:
         return _lines(lang, f"{key}.dialog")[0].replace("{name}", name or "")
+
+    # ---- "Hi, I'm Peter" ---------------------------------------------------------------
+    def _may_meet(self, device: Optional[str]) -> bool:
+        """New people may be met here: not turned off, and a device we know."""
+        return bool(device) and self.config.get("new_people", "ask") != "off" and not self.people.broken
+
+    def _start(self, device: str, name: str, lang: Optional[str]):
+        self._end(device)
+        timer = threading.Timer(MEETING, self._timed_out, (device,))
+        timer.daemon = True
+        self._meeting[device] = {"name": name, "step": "remember", "lang": lang, "tries": 0, "timer": timer}
+        timer.start()
+
+    def _end(self, device: str) -> Optional[dict]:
+        meeting = self._meeting.pop(device, None)
+        if meeting:
+            meeting["timer"].cancel()
+        return meeting
+
+    def _timed_out(self, device: str):
+        """No answer. After "yes" Peter is remembered, without an age."""
+        meeting = self._end(device)
+        if meeting and meeting["step"] == "age":
+            self._remember(device, meeting["name"], None)
+
+    def _meet(self, utterances: List[str], device: str, lang: Optional[str]):
+        """The answer to "Shall I remember you?" or "How old are you?". None: something else was said,
+        and the sentence goes on to the skills."""
+        meeting = self._meeting[device]
+        name = meeting["name"]
+        if meeting["step"] == "remember":
+            rest = [u.split(None, 1)[1] for u in utterances or () if len(_plain(u).split()) > 1]
+            other = introduced(utterances, lang) or introduced(rest, lang)
+            if other and other != name:          # "no, my name is Petra": it was heard wrong
+                self._end(device)
+                self._start(device, other, lang)
+                return self._line(lang, "meet", other), True
+            if _answered(utterances, lang, "yes.voc"):
+                if self.config.get("ask_age", True):
+                    meeting["step"] = "age"
+                    return self._line(lang, "age", name), True
+                self._end(device)
+                self._remember(device, name, None)
+                return self._line(lang, "known", name)
+            self._end(device)
+            if _answered(utterances, lang, "no.voc"):
+                self.people.guest(device, name)
+                self._changed(device)
+                return self._line(lang, "guest", name)
+            return None
+        age = None if _answered(utterances, lang, "skip.voc") else _age(utterances, lang)
+        if age is False and not meeting["tries"]:
+            meeting["tries"] += 1
+            return self._line(lang, "age_again", name), True
+        self._end(device)
+        self._remember(device, name, this_year() - age if age else None)
+        if age is None and not _answered(utterances, lang, "skip.voc"):
+            return None                          # something else: remembered without an age
+        return self._line(lang, "known", name)
+
+    def _remember(self, device: str, name: str, born: Optional[int]):
+        """Peter is on the list. A device that thinks for itself asks the house, whose list it is."""
+        if device == LOCAL and self.people.house is not None:
+            if self.bus is not None:
+                self.bus.emit(Message(f"{HOUSE}.add", {"name": name, "born": born}, {"skill_id": self.name}))
+            return
+        try:
+            self.people.add_self(device, name, born)
+        except (OSError, ValueError) as e:
+            LOG.error(f"{self.name}: {name} could not be remembered: {e}")
+            return
+        self._changed(device)
+        self._list_changed()
 
     # ---- the bus -------------------------------------------------------------------
     def _tell(self, msg_type: str, device: str, data: dict):
@@ -231,7 +384,7 @@ class PeopleTransformer(UtteranceTransformer):
 
     def handle_set(self, message):
         def do(d):
-            person = self.people.put(d.get("name"), d.get("id"), d.get("manages"), d.get("picture"))
+            person = self.people.put(d.get("name"), d.get("id"), d.get("manages"), d.get("picture"), d.get("born"))
             self._list_changed()
             return {"id": person}
         self._answer(message, do)
@@ -365,6 +518,21 @@ class PeopleTransformer(UtteranceTransformer):
             return {"ok": ok, "wait": self.people.wait(device, d.get("id"))}
         self._house_answer(message, device, do)
 
+    def handle_house_add(self, message):
+        """"Hi, I'm Peter" at a device that thinks for itself, and he wants to be remembered."""
+        if not self._from_outside(message):
+            return                              # this device's own question, on its way to the house
+        device = device_of(message.context)
+
+        def do(d):
+            if self.config.get("new_people", "ask") == "off":
+                raise ValueError("new people are turned off")
+            person = self.people.add_self(device, d.get("name"), d.get("born"))
+            self._changed(device)
+            self._list_changed()
+            return {"id": person}
+        self._house_answer(message, device, do)
+
     def _house_answer(self, message, device, do):
         def at_a_peer(d):
             if not (device or "").startswith("peer:"):
@@ -457,11 +625,13 @@ class PeoplePipeline(PipelinePlugin):
         answer = (message.context or {}).get(ANSWER) if message else None
         if not answer:
             return None
-        return IntentHandlerMatch(match_type=f"{NAME}:say", match_data={"answer": answer, "lang": lang}, skill_id=NAME,
+        listen = bool((message.context or {}).get(LISTEN))
+        return IntentHandlerMatch(match_type=f"{NAME}:say", match_data={"answer": answer, "lang": lang, "listen": listen},
+                                  skill_id=NAME,
                                   utterance=utterances[0] if utterances else "")
 
     def handle_say(self, message):
         self.bus.emit(message.forward("mycroft.skill.handler.start", {"name": f"{NAME}:say"}))
         self.bus.emit(message.forward("speak", {"utterance": message.data.get("answer"), "lang": message.data.get("lang"),
-                                                "expect_response": False, "meta": {"skill": NAME}}))
+                                                "expect_response": bool(message.data.get("listen")), "meta": {"skill": NAME}}))
         self.bus.emit(message.forward("mycroft.skill.handler.complete", {"name": f"{NAME}:say"}))

@@ -22,6 +22,9 @@ emits:
   ovos.people.house.confirm:
     when: 'on a device that thinks for itself, three pictures were tapped for somebody on the house''s list'
     data: '{id, pictures}'
+  ovos.people.house.add:
+    when: 'on a device that thinks for itself, "Hi, I''m Peter" was said and he wants to be remembered: the house keeps the list'
+    data: '{name, born} – born: a year, or null'
   mycroft.skill.handler.complete:
     when: the handler's done-signal, so OVOS ends the utterance (ovos.utterance.handled)
     data: '{name}'
@@ -85,8 +88,13 @@ listens:
     data: '{ok, wait}'
     owner: emkay
   ovos-people-plugin:say:
-    does: says hello or goodbye – the pipeline's own match
-    data: '{answer, lang}'
+    does: says hello or goodbye, or asks "Shall I remember you?" and listens – the pipeline's own match
+    data: '{answer, lang, listen}'
+  ovos.people.house.add:
+    does: 'in the house, remembers somebody who said who they are at a device that thinks for itself, and they are there; refused with new_people off, or when somebody was just added there'
+    data: '{name, born}'
+    reply: '{ok, id, error?}'
+    owner: emkay
   ovos.people.confirm:
     does: tries three pictures; right, and the device is that person's, confirmed
     data: '{id, pictures}'
@@ -100,7 +108,7 @@ listens:
     owner: emkay
   ovos.people.get:
     does: answers with everybody, without their secrets, and whose device is whose
-    reply: '{ok, people: [{id, name, manages, picture, pictures}], devices: {device: id}}'
+    reply: '{ok, people: [{id, name, manages, picture, pictures, age, added}], devices: {device: id}} – age: from the year of birth, or null; added: "self" for somebody who said "Hi, I''m Peter"'
     group: admin
     owner: emkay
   ovos.people.here.get:
@@ -118,7 +126,7 @@ listens:
     owner: emkay
   ovos.people.house.get:
     does: 'in the house, answers a device that thinks for itself: the people, whose it is and who is there'
-    reply: '{ok, device, people: [{id, name, manages, picture, pictures}], whose, here: {id, name, level}}'
+    reply: '{ok, device, people: [{id, name, manages, picture, pictures, age, added}], whose, here: {id, name, level}}'
     owner: emkay
   ovos.people.house.here.set:
     does: 'in the house, a device that thinks for itself says who is there: no more than said'
@@ -149,7 +157,7 @@ listens:
     owner: emkay
   ovos.people.set:
     does: adds somebody, or changes them when there is an id
-    data: '{id, name, manages, picture}'
+    data: '{id, name, manages, picture, born} – born: a year'
     reply: '{ok, id, error?}'
     group: admin
     owner: emkay

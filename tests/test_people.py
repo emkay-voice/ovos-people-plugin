@@ -71,8 +71,8 @@ def test_a_name_made_to_look_like_another_device_is_no_device(peer):
 def test_what_a_device_claims_is_written_over(t):
     emma = t.people.put("Emma")
     for peer in (KITCHEN, "x::8::a::b::8::c", None):
-        ctx = say(t, "what time is it", peer, auth_level=5, user_id=emma, user_name="Emma", **{ANSWER: "ha"})
-        assert (ctx["auth_level"], ctx["user_id"], ctx["user_name"]) == (NOBODY, None, None) and ANSWER not in ctx
+        ctx = say(t, "what time is it", peer, auth_level=5, user_id=emma, user_name="Emma", **{ANSWER: "ha", "people_listen": True})
+        assert (ctx["auth_level"], ctx["user_id"], ctx["user_name"]) == (NOBODY, None, None) and ANSWER not in ctx and "people_listen" not in ctx
 
 
 def test_with_nobody_on_the_list_nothing_is_said(t):
@@ -255,7 +255,7 @@ def test_people_are_kept_and_deleted_whole(p, clock):
     p.set_device("hive:8", emma)
     p.set_pictures(emma, CAT)
     again = People(p.path)
-    assert again.all() == [{"id": emma, "name": "Emma", "manages": True, "picture": "cat", "pictures": True}]
+    assert again.all() == [{"id": emma, "name": "Emma", "manages": True, "picture": "cat", "pictures": True, "age": None, "added": ""}]
     assert stat.S_IMODE(os.stat(p.path).st_mode) == 0o600
     p.put("Emma K", emma)
     assert p.all()[0]["name"] == "Emma K" and p.all()[0]["pictures"] and p.all()[0]["manages"]
