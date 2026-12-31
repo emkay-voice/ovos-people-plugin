@@ -224,7 +224,7 @@ class PeopleTransformer(UtteranceTransformer):
             if answer:
                 return answer
         said = {_plain(u) for u in utterances or ()}
-        everybody = self.people.all()
+        everybody = self.people.all() + self.people.guests()
         for line in _lines(lang, "here.voc"):
             for p in everybody:
                 if _plain(line.replace("{name}", p["name"])) in said:

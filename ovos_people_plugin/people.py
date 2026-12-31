@@ -234,6 +234,11 @@ class People:
             self.arrive(device, person, SAID)
         return person
 
+    def guests(self) -> List[dict]:
+        """Those here for now: only their names."""
+        with self._lock:
+            return [{"id": i, "name": n} for i, n in self._guests.items()]
+
     def _forget_guests(self):
         here = {h[0] for h in self._here.values()}
         self._guests = {i: n for i, n in self._guests.items() if i in here}

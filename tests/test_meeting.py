@@ -67,6 +67,9 @@ def test_no_and_he_is_a_guest(t, clock):
     assert not t.people.all() and not t.people.data["people"]                    # not on the list, not in the file
     assert say(t, "teach me maths")["user_name"] == "Peter"
     assert say(t, "Hi, I'm Peter")[ANSWER] == "Hi Peter."                        # still here
+    assert say(t, "it's Peter now", TABLET)[ANSWER] == "Hi Peter."               # and at another device
+    assert say(t, "teach me maths", TABLET)["user_name"] == "Peter"
+    t.people.leave("hive:8")
     assert say(t, "I'm done")[ANSWER] == "Bye Peter."
     assert not t.people and not t.people._guests
     say(t, "hi I'm Peter"), say(t, "no")
