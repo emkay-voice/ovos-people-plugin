@@ -10,7 +10,9 @@ Kept in one JSON file:
 parent, a teacher, the office manager, the librarian. It says nothing about age.
 
 ``born`` is a year, so the age is still right next year. ``added`` is "self" for
-somebody who said "Hi, I'm Peter" and was remembered.
+somebody who said "Hi, I'm Peter" and was remembered. Where somebody who looks after
+the place says yes first, they are ``waiting`` (since when, in seconds since 1970):
+no more than "said a name" until then, and forgotten after ``WAITING_DAYS``.
 
 A guest – somebody who said who they are, and didn't want to be remembered – is only
 in memory, at the device they are at, and gone when they are.
@@ -46,6 +48,7 @@ WAIT, WAIT_MOST = 60, 15 * 60   # seconds; twice as long each time
 #: a name somebody gives themselves: one or two words of letters
 NAME = re.compile(r"[^\W\d_][\w'-]{0,29}(?: [^\W\d_][\w'-]{0,29})?")
 OLDEST = 120
+WAITING_DAYS = 30
 
 
 def default_path() -> str:
@@ -75,9 +78,9 @@ def _same(name: str) -> str:
 
 
 class People:
-    def __init__(self, path: Optional[str] = None, minutes: float = 10, clock=time.monotonic):
+    def __init__(self, path: Optional[str] = None, minutes: float = 10, clock=time.monotonic, wall=time.time):
         self.path = path or default_path()
-        self.minutes, self._clock = minutes, clock
+        self.minutes, self._clock, self._wall = minutes, clock, wall
         self._lock = threading.RLock()
         self._here = {}         # device -> [person id, level, when something was last said]
         self._seen = {}         # device -> {verifier: (person id, when)}
@@ -126,7 +129,7 @@ class People:
         """The house's list, as ``all()`` gives it there, and whose this device is. None: no house any more."""
         with self._lock:
             new = None if people is None else {
-                "people": {str(p["id"]): {k: p[k] for k in ("name", "manages", "picture", "pictures", "born", "added") if k in p}
+                "people": {str(p["id"]): {k: p[k] for k in ("name", "manages", "picture", "pictures", "born", "added", "waiting") if k in p}
                        for p in people},
                 "whose": whose}
             if new == self.house:
@@ -170,7 +173,8 @@ class People:
             year = this_year()
             return [{"id": i, "name": p["name"], "manages": bool(p.get("manages")), "picture": p.get("picture") or "",
                      "pictures": bool(p.get("secret") or p.get("pictures")),
-                     "age": year - p["born"] if isinstance(p.get("born"), int) else None, "added": p.get("added") or ""}
+                     "age": year - p["born"] if isinstance(p.get("born"), int) else None, "added": p.get("added") or "",
+                     "waiting": bool(p.get("waiting"))}
                     for i, p in self._everybody().items()]
 
     def name(self, person: Optional[str]) -> Optional[str]:
@@ -207,7 +211,7 @@ class People:
         when = self._added.get(device)
         return when is None or self._clock() - when >= self.minutes * 60
 
-    def add_self(self, device: str, name: str, born: Optional[int] = None) -> str:
+    def add_self(self, device: str, name: str, born: Optional[int] = None, waiting: bool = False) -> str:
         """Somebody said who they are at a device, and wants to be remembered. Never one who looks
         after the place, whatever age they said: that is given on the page."""
         name = " ".join((name or "").split())
@@ -218,6 +222,8 @@ class People:
                 raise ValueError("somebody was just added there")
             person = self.put(name, manages=False, born=born)
             self.data["people"][person]["added"] = "self"
+            if waiting:
+                self.data["people"][person]["waiting"] = int(self._wall())
             self._save()
             self._added[device] = self._clock()
             self.arrive(device, person, SAID)
@@ -233,6 +239,21 @@ class People:
             self._guests[person] = name
             self.arrive(device, person, SAID)
         return person
+
+    def approve(self, person: str):
+        """Somebody who looks after the place says yes to somebody who added themselves."""
+        with self._lock:
+            if self._known(person).pop("waiting", None) is not None:
+                self._save()
+
+    def forget_waiting(self) -> List[str]:
+        """Those who waited too long, and nobody said yes: gone. Their ids."""
+        with self._lock:
+            old = [i for i, p in self.data["people"].items()
+                   if isinstance(p.get("waiting"), (int, float)) and self._wall() - p["waiting"] > WAITING_DAYS * 86400]
+            for person in old:
+                self.remove(person)
+            return old
 
     def guests(self) -> List[dict]:
         """Those here for now: only their names."""
@@ -357,8 +378,9 @@ class People:
             if now:
                 if heard:
                     now[2] = self._clock()
-                return {"id": now[0], "name": self.name(now[0]), "level": now[1]}
+                waiting = (self._everybody().get(now[0]) or {}).get("waiting")
+                return {"id": now[0], "name": self.name(now[0]), "level": min(now[1], SAID) if waiting else now[1]}
             owner = self._whose(device)
-            if owner:
+            if owner and not self._everybody()[owner].get("waiting"):
                 return {"id": owner, "name": self.name(owner), "level": OWN_DEVICE}
             return {"id": None, "name": None, "level": NOBODY}

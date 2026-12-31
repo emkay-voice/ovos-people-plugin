@@ -157,6 +157,7 @@ class PeopleTransformer(UtteranceTransformer):
         self.screen = None              # who it is, on the screen (screen.py)
         self._house_asked = None        # what to do with the house's answer about three pictures
         self._meeting = {}              # device -> {"name", "step": "remember" | "age", "lang", "tries", "timer"}
+        self._looked = None             # when those who waited too long were last forgotten
         _waiting.add(self)
         if _bus is not None and _bus() is not None:
             self.bind(_bus())
@@ -170,7 +171,7 @@ class PeopleTransformer(UtteranceTransformer):
                               ("pictures.set", self.handle_pictures), ("device.set", self.handle_device),
                               ("vouch", self.handle_vouch), ("here.get", self.handle_here),
                               ("here.set", self.handle_here_set), ("confirm", self.handle_confirm),
-                              ("recognised", self.handle_recognised)):
+                              ("recognised", self.handle_recognised), ("approve", self.handle_approve)):
             self.bus.on(f"ovos.people.{name}", handler)
         for name, handler in ((f"{HOUSE}.get", self.handle_house_get), (f"{HOUSE}.here.set", self.handle_house_here_set),
                               (f"{HOUSE}.get.response", self.handle_house), (f"{HOUSE}.changed", self.handle_house_changed),
@@ -211,6 +212,9 @@ class PeopleTransformer(UtteranceTransformer):
             for key in KEYS:
                 context.pop(key, None)
             return utterances, context
+        if self._looked is None or time.monotonic() - self._looked > 3600:
+            self._looked = time.monotonic()
+            self._forget_waiting()
         if self.people.borrowed(who["id"]) and time.monotonic() - self._told > self.people.minutes * 30:
             self._tell_house(who["id"])          # still here: the house forgets too
         context.update(auth_level=who["level"], user_id=who["id"], user_name=who["name"])
@@ -300,7 +304,7 @@ class PeopleTransformer(UtteranceTransformer):
                     return self._line(lang, "age", name), True
                 self._end(device)
                 self._remember(device, name, None)
-                return self._line(lang, "known", name)
+                return self._line(lang, self._known_line(), name)
             self._end(device)
             if _answered(utterances, lang, "no.voc"):
                 self.people.guest(device, name)
@@ -315,7 +319,22 @@ class PeopleTransformer(UtteranceTransformer):
         self._remember(device, name, this_year() - age if age else None)
         if age is None and not _answered(utterances, lang, "skip.voc"):
             return None                          # something else: remembered without an age
-        return self._line(lang, "known", name)
+        return self._line(lang, self._known_line(), name)
+
+    def _known_line(self) -> str:
+        """"Then I know", and where somebody who looks after the place says yes first, that they will."""
+        return "waiting" if self.config.get("new_people", "ask") == "approve" and self.people.house is None else "known"
+
+    def _forget_waiting(self):
+        try:
+            gone = self.people.forget_waiting()
+        except OSError as e:
+            LOG.error(f"{self.name}: could not save: {e}")
+            return
+        for person in gone:
+            self.bus.emit(Message("ovos.people.removed", {"id": person}, {"skill_id": self.name}))
+        if gone:
+            self._list_changed()
 
     def _remember(self, device: str, name: str, born: Optional[int]):
         """Peter is on the list. A device that thinks for itself asks the house, whose list it is."""
@@ -324,7 +343,7 @@ class PeopleTransformer(UtteranceTransformer):
                 self.bus.emit(Message(f"{HOUSE}.add", {"name": name, "born": born}, {"skill_id": self.name}))
             return
         try:
-            self.people.add_self(device, name, born)
+            self.people.add_self(device, name, born, self.config.get("new_people") == "approve")
         except (OSError, ValueError) as e:
             LOG.error(f"{self.name}: {name} could not be remembered: {e}")
             return
@@ -398,6 +417,16 @@ class PeopleTransformer(UtteranceTransformer):
             return {"ok": ok}
         self._answer(message, do)
 
+    def handle_approve(self, message):
+        """Somebody who looks after the place says yes to somebody who added themselves."""
+        def do(d):
+            self.people.approve(d.get("id"))
+            self._list_changed()
+            for device, here in list(self.people._here.items()):
+                if here[0] == d["id"]:
+                    self._here_changed(device)
+        self._answer(message, do)
+
     def handle_pictures(self, message):
         def do(d):
             self.people.set_pictures(d.get("id"), d.get("pictures"))
@@ -443,7 +472,9 @@ class PeopleTransformer(UtteranceTransformer):
 
     def _choices(self, message) -> List[dict]:
         """At a counter or in a meeting room, the names of everybody are nobody's business."""
-        return self.people.all() if self.config.get("show_people", True) or not self._from_outside(message) else []
+        if not self._from_outside(message):
+            return self.people.all()
+        return [p for p in self.people.all() if not p["waiting"]] if self.config.get("show_people", True) else []
 
     def _here(self, message, do):
         device = self._device(message)
@@ -527,7 +558,7 @@ class PeopleTransformer(UtteranceTransformer):
         def do(d):
             if self.config.get("new_people", "ask") == "off":
                 raise ValueError("new people are turned off")
-            person = self.people.add_self(device, d.get("name"), d.get("born"))
+            person = self.people.add_self(device, d.get("name"), d.get("born"), self.config.get("new_people") == "approve")
             self._changed(device)
             self._list_changed()
             return {"id": person}

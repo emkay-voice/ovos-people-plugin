@@ -141,7 +141,8 @@ class Screen:
         device = self._device_answered(message)
         t, people = words(self._lang(message)), self.owner.people
         here = people.here(device)
-        everybody = people.all() if self.owner.config.get("show_people", True) else [p for p in people.all() if p["id"] == here["id"]]
+        everybody = [p for p in people.all() if p["id"] == here["id"] or
+                     (self.owner.config.get("show_people", True) and not p["waiting"])]
         me = next((p for p in everybody if p["id"] == here["id"]), None)
         who = [{"id": p["id"], "face": _face(p), "name": p["name"], "on": p["id"] == here["id"]}
                for p in sorted(everybody, key=lambda p: p["name"].casefold())]

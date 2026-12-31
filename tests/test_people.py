@@ -255,7 +255,7 @@ def test_people_are_kept_and_deleted_whole(p, clock):
     p.set_device("hive:8", emma)
     p.set_pictures(emma, CAT)
     again = People(p.path)
-    assert again.all() == [{"id": emma, "name": "Emma", "manages": True, "picture": "cat", "pictures": True, "age": None, "added": ""}]
+    assert again.all() == [{"id": emma, "name": "Emma", "manages": True, "picture": "cat", "pictures": True, "age": None, "added": "", "waiting": False}]
     assert stat.S_IMODE(os.stat(p.path).st_mode) == 0o600
     p.put("Emma K", emma)
     assert p.all()[0]["name"] == "Emma K" and p.all()[0]["pictures"] and p.all()[0]["manages"]

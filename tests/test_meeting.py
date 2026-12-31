@@ -47,7 +47,7 @@ def test_hi_im_peter(t):
     assert ctx[ANSWER] == "Then I know. Hi Peter!" and LISTEN not in ctx
     assert (ctx["auth_level"], ctx["user_name"]) == (SAID, "Peter")
     assert peter(t)[0] | {"id": 0} == {"id": 0, "name": "Peter", "manages": False, "picture": "", "pictures": False,
-                                        "age": 9, "added": "self"}
+                                        "age": 9, "added": "self", "waiting": False}
     assert t.people.data["people"][ctx["user_id"]]["born"] == YEAR - 9
     assert any(m.msg_type == "ovos.people.house.changed" for m in t.sent)        # the page shows him
     assert say(t, "Hi, I'm Peter")[ANSWER] == "Hi Peter."                        # now we have met
@@ -232,3 +232,58 @@ def test_in_ovos_core_it_listens_for_the_answer(tmp_path, monkeypatch):
     said = heard("nine")[0]
     assert said["utterance"] == "Then I know. Hi Peter!" and said["expect_response"] is False
     assert heard("purple monkey dishwasher") == []
+
+
+# ---- a school or a gym: somebody who looks after the place says yes first ---------------------
+
+def test_waiting_for_a_yes(t):
+    t.config["new_people"] = "approve"
+    teacher = t.people.put("Ms Hansen", manages=True)
+    say(t, "hi I'm Peter"), say(t, "yes")
+    ctx = say(t, "nine")
+    assert ctx[ANSWER] == "Then I know. Hi Peter! Somebody who looks after the place will say yes."
+    q = peter(t)[0]
+    assert q["waiting"] and (ctx["auth_level"], ctx["user_name"]) == (SAID, "Peter")
+    # never surer than said, until somebody says yes
+    ask(t, "vouch", {"device": "hive:7", "id": q["id"]})
+    assert say(t, "teach me maths")["auth_level"] == SAID
+    ask(t, "device.set", {"device": "hive:8", "id": q["id"]})
+    assert say(t, "teach me maths", TABLET)["auth_level"] == NOBODY
+    # not among those a satellite's screen can choose
+    assert [p["name"] for p in ask(t, "here.get", peer=TABLET)["people"]] == ["Ms Hansen"]
+    assert {p["name"] for p in ask(t, "get")["people"]} == {"Ms Hansen", "Peter"}               # the page has him
+    assert not ask(t, "approve", {"id": q["id"]}, peer=KITCHEN)["ok"]                           # not from a satellite
+    assert ask(t, "approve", {"id": q["id"]}) == {"ok": True}
+    assert not peter(t)[0]["waiting"]
+    assert say(t, "teach me maths")["auth_level"] == 5
+    assert say(t, "teach me maths", TABLET)["auth_level"] == 3
+    assert not ask(t, "approve", {"id": "nobody"})["ok"] and teacher
+
+
+def test_nobody_said_yes_in_thirty_days(t):
+    t.config["new_people"] = "approve"
+    now = [1_800_000_000.0]
+    t.people._wall = lambda: now[0]
+    say(t, "hi I'm Peter"), say(t, "yes"), say(t, "skip")
+    t.people.put("Emma")
+    now[0] += 29 * 86400
+    t._looked = None
+    say(t, "hello")
+    assert peter(t)
+    now[0] += 2 * 86400
+    t._looked = None
+    t.sent.clear()
+    say(t, "hello")
+    assert not peter(t) and [q["name"] for q in t.people.all()] == ["Emma"]
+    assert any(m.msg_type == "ovos.people.removed" for m in t.sent)                             # a verifier forgets him too
+
+
+def test_in_a_house_with_approve_the_house_decides(both):
+    house, phone, link = both
+    house.config["new_people"] = "approve"
+    phone.bus.on("ovos.people.house.add", link.ask)
+    house.bus.on("ovos.people.house.add.response", link.answer)
+    link.joined()
+    say(phone, "hi I'm Peter", None), say(phone, "yes", None), say(phone, "nine", None)
+    q = [x for x in house.people.all() if x["name"] == "Peter"][0]
+    assert q["waiting"] and [x for x in phone.people.all() if x["name"] == "Peter"][0]["waiting"]
