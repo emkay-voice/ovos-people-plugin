@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ovos-people-plugin"
-version = "0.1.0a6"
+version = "0.1.0a7"
 description = "Knows who is talking to OpenVoiceOS and how sure it is, for a device everybody shares. Made for Emkay, works on any OpenVoiceOS"
 readme = "README.md"
 license = {text = "Apache-2.0"}
