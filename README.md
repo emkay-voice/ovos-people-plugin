@@ -41,8 +41,36 @@ Everything has to work for nobody. Being on the list only adds to it.
 - "It's Emma now"
 - "I'm Emma"
 - "I'm done"
+- "Hi, I'm Peter"
 
 The whole sentence, and only names that are on the list. With two Emmas it asks for a tap on a picture.
+
+## Somebody new
+
+When somebody says who they are, and there is nobody by that name, Emkay gets to know them:
+
+> "Hi, I'm Peter."
+> "Hi Peter! We haven't met. Shall I remember you?"
+> "Yes."
+> "How old are you? You can also say skip."
+> "Nine."
+> "Then I know. Hi Peter!"
+
+- **Only sentences that are clearly a name**: "my name is Peter", "Hi, I'm Peter", "I'm called Peter". Not
+  "I'm Peter" alone, or there would be a Hungry on the list. One or two words, and not a word like *tired* or *back*.
+- It says the name back, since names are often heard wrong. "No, my name is Petra" puts it right, and so can the page.
+- **"No"**, and Peter is a guest: he is Peter until he is done, or it has been quiet, and then he is forgotten.
+- **The age can be skipped.** It is kept as the year of birth, so it is still right next year. A skill that needs
+  more, like a grade, asks itself.
+- Somebody who added himself never looks after the place, whatever age he says. That is given on the page.
+- One new person at a device at a time: after one, the next has to wait ten minutes.
+- Anything else said in the middle goes on to the skills as usual. After "yes" he is remembered, without an age.
+- On a device that thinks for itself, the house remembers him, as it is the house's list.
+- **In a school or a gym** somebody who looks after the place says yes first (`new_people`: `"approve"`).
+  Until then Peter is no more than somebody who said his name, others can't choose him on a screen, and
+  he waits on the house's page. Nobody said yes in thirty days, and he is forgotten.
+
+So far in English and Danish. Choosing the three pictures, and "forget me", come later.
 
 ## Turn it on
 
@@ -88,6 +116,8 @@ The settings are in `~/.config/mycroft/mycroft.conf`, under `utterance_transform
 |---|---|---|
 | `minutes` | `10` | How long it can be quiet before the device is everybody's again |
 | `show_people` | `true` | Whether a shared screen can show everybody to choose between. With `false` a person has to say their name |
+| `new_people` | `"ask"` | `"approve"`: somebody new waits until somebody who looks after the place says yes. For a school or a gym. `"off"`: nobody new is met. For a company, where somebody else makes the list, and a library, where nobody is remembered |
+| `ask_age` | `true` | `false`: somebody new isn't asked how old they are. For a company |
 | `verifiers` | `{}` | Other plugins that may say who it is, see [Other ways to know](#other-ways-to-know) |
 | `file` | `""` | Where the people are kept. Empty: `~/.local/share/ovos-people-plugin/people.json` |
 
@@ -108,6 +138,9 @@ Restart OpenVoiceOS afterwards.
 The people themselves are set over the bus, see below.
 
 ## For a skill
+
+`ovos.people.get` has each person's `age` (or `null`), `added` (`"self"` for somebody who said "Hi, I'm Peter")
+and `waiting` (`true` until somebody who looks after the place said yes).
 
 Every sentence has these in its message's `context`:
 
@@ -195,10 +228,11 @@ for the house: a message that came through HiveMind is refused.
 | Message | Data |
 |---|---|
 | `ovos.people.get` | |
-| `ovos.people.set` | `name`, and `id` to change somebody; `manages` (`true` for whoever looks after the place), `picture` |
+| `ovos.people.set` | `name`, and `id` to change somebody; `manages` (`true` for whoever looks after the place), `picture`, `born` (a year) |
 | `ovos.people.remove` | `id` |
 | `ovos.people.device.set` | `device`, `id` (none: everybody's) |
 | `ovos.people.pictures.set` | `id`, `pictures`: three names |
+| `ovos.people.approve` | `id`: yes to somebody who is waiting |
 | `ovos.people.vouch` | `device`, `id` |
 | `ovos.people.recognised` | `device`, `id`, `by` |
 | `ovos.people.here.get` | |

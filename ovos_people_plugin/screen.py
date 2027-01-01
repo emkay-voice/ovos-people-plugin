@@ -79,6 +79,8 @@ class Screen:
             return {"id": ID}
         here = people.here(device)
         p = next((q for q in people.all() if q["id"] == here["id"]), None)
+        if p is None and here["id"]:            # a guest: not on the list, but here
+            p = {"name": here["name"], "picture": ""}
         if p is None:
             return {"id": ID, "icon": EVERYBODY, "title": t["who"], "quiet": True}
         return {"id": ID, "icon": _face(p), "label": p["name"], "title": t["it_is"].replace("{name}", p["name"]), "quiet": False}
@@ -139,7 +141,8 @@ class Screen:
         device = self._device_answered(message)
         t, people = words(self._lang(message)), self.owner.people
         here = people.here(device)
-        everybody = people.all() if self.owner.config.get("show_people", True) else [p for p in people.all() if p["id"] == here["id"]]
+        everybody = [p for p in people.all() if p["id"] == here["id"] or
+                     (self.owner.config.get("show_people", True) and not p["waiting"])]
         me = next((p for p in everybody if p["id"] == here["id"]), None)
         who = [{"id": p["id"], "face": _face(p), "name": p["name"], "on": p["id"] == here["id"]}
                for p in sorted(everybody, key=lambda p: p["name"].casefold())]
