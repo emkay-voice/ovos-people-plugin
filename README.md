@@ -173,7 +173,7 @@ no device at all, and nobody is there. On a device with its own brain it is `loc
 ## A device that thinks for itself, in a house
 
 A tablet can think for itself and still be part of a house, with
-[ovos-PHAL-plugin-peers](https://github.com/emkay-voice/ovos-PHAL-plugin-peers) (0.3.12 or newer) and this plugin on both.
+[ovos-PHAL-plugin-peers](https://github.com/emkay-voice/ovos-PHAL-plugin-peers) (0.3.13 or newer) and this plugin on both.
 Then it has the house's people:
 
 - "It's Emma now" is understood on the tablet, also when the house can't be reached.
