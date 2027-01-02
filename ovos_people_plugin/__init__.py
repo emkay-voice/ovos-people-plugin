@@ -20,6 +20,11 @@ that are clearly a name count (``intro.voc``), and ``new_people`` can turn it of
 A device that thinks for itself, and is part of a house, has the house's people too:
 it borrows them through ovos-PHAL-plugin-peers (``ovos.people.house.…``), and hears
 "it's Emma now" by itself. The house is told who is there.
+
+The same person can be somewhere else too: a person in Home Assistant, Homey or
+Hubitat, a phone the network scanner follows (``sources.py``). They are offered, and
+linked when somebody says yes – never by the name alone. Then "is Emma home?" is about
+the same Emma everywhere. A link never makes us surer of who is talking.
 """
 import os
 import re
@@ -34,7 +39,8 @@ from ovos_plugin_manager.templates.pipeline import IntentHandlerMatch, PipelineP
 from ovos_plugin_manager.templates.transformers import UtteranceTransformer
 from ovos_utils.log import LOG
 
-from .people import CONFIRMED, LOCAL, OLDEST, SAID, People, this_year
+from .people import CONFIRMED, LOCAL, OLDEST, SAID, People, _same, _sources, this_year
+from .sources import PHONE, Sources, named_in
 
 NAME = "ovos-people-plugin"
 LOCALE = join(dirname(__file__), "locale")
@@ -158,6 +164,8 @@ class PeopleTransformer(UtteranceTransformer):
         self._house_asked = None        # what to do with the house's answer about three pictures
         self._meeting = {}              # device -> {"name", "step": "remember" | "age", "lang", "tries", "timer"}
         self._looked = None             # when those who waited too long were last forgotten
+        self.sources = None             # where else the people are (sources.py)
+        self._home_of = {}              # person id -> home, away or not known, as last said
         _waiting.add(self)
         if _bus is not None and _bus() is not None:
             self.bind(_bus())
@@ -171,8 +179,14 @@ class PeopleTransformer(UtteranceTransformer):
                               ("pictures.set", self.handle_pictures), ("device.set", self.handle_device),
                               ("vouch", self.handle_vouch), ("here.get", self.handle_here),
                               ("here.set", self.handle_here_set), ("confirm", self.handle_confirm),
-                              ("recognised", self.handle_recognised), ("approve", self.handle_approve)):
+                              ("recognised", self.handle_recognised), ("approve", self.handle_approve),
+                              ("known.get", self.handle_known), ("link", self.handle_link),
+                              ("unlink", self.handle_unlink), ("known.ignore", self.handle_ignore),
+                              ("home.get", self.handle_home)):
             self.bus.on(f"ovos.people.{name}", handler)
+        self.sources = Sources(self.bus, self.name)
+        for name in ("ovos.presence.arrived", "ovos.presence.left", "ovos.home.event"):
+            self.bus.on(name, self.handle_moved)
         for name, handler in ((f"{HOUSE}.get", self.handle_house_get), (f"{HOUSE}.here.set", self.handle_house_here_set),
                               (f"{HOUSE}.get.response", self.handle_house), (f"{HOUSE}.changed", self.handle_house_changed),
                               (f"{HOUSE}.confirm", self.handle_house_confirm), (f"{HOUSE}.add", self.handle_house_add),
@@ -398,15 +412,93 @@ class PeopleTransformer(UtteranceTransformer):
             data = {"ok": False, "error": "could not save"}
         self.bus.emit(message.response({"ok": True, **data}))
 
+    def _later(self, message, do):
+        """The same as ``_answer``, in a thread of its own: it asks other plugins on the bus first."""
+        threading.Thread(target=self._answer, args=(message, do), name=NAME, daemon=True).start()
+
     def handle_get(self, message):
-        self._answer(message, lambda d: {"people": self.people.all(), "devices": dict(self.people.data["devices"])})
+        self._answer(message, lambda d: {"people": self.people.all(links=True), "devices": dict(self.people.data["devices"])})
 
     def handle_set(self, message):
+        """Somebody new or changed. With ``sources``, somebody the home knows: added and linked in one go."""
         def do(d):
+            sources = None if d.get("sources") is None else _sources(d["sources"])
+            if sources and any(self.people.linked(s) not in (None, d.get("id")) for s in sources):
+                raise ValueError("linked to somebody else")
             person = self.people.put(d.get("name"), d.get("id"), d.get("manages"), d.get("picture"), d.get("born"))
+            if sources is not None:
+                self.people.link(person, sources)
+                self._home_of[person] = self.sources.home(sources)
             self._list_changed()
             return {"id": person}
         self._answer(message, do)
+
+    # ---- the same person somewhere else ----------------------------------------------------
+    def _offers(self) -> List[dict]:
+        """Those the sources know and nobody is linked to, nor said no to. ``same``: somebody on the list it
+        may be – a person of the same name with no person linked yet, or the one whose name is in the phone's.
+        Only when there is one such: with two Emmas, somebody chooses."""
+        found = self.sources.look()
+        people = [p for p in self.people.all(links=True) if not p["waiting"] and p["id"] in self.people.data["people"]]
+        out = []
+        for k in found:
+            if any(s in self.people.data["not"] or self.people.linked(s) for s in k["sources"]):
+                continue
+            if k["kind"] == "phone":
+                same = [p["id"] for p in people if named_in(p["name"], k["name"])]
+            else:
+                same = [p["id"] for p in people if _same(p["name"]) == _same(k["name"])
+                        and all(s.startswith(f"{PHONE}:") for s in p["links"])]
+            out.append({**k, "same": same[0] if len(same) == 1 else ""})
+        return sorted(out, key=lambda k: (k["kind"] != "person", _same(k["name"])))
+
+    def handle_known(self, message):
+        self._later(message, lambda d: {"known": self._offers()})
+
+    def handle_link(self, message):
+        """Somebody said yes: these sources are this person too."""
+        def do(d):
+            self.people.link(d.get("id"), d.get("sources"))
+            self._home_of[d["id"]] = self.sources.home(self.people.data["people"][d["id"]]["links"])
+            self._list_changed()
+        self._answer(message, do)
+
+    def handle_unlink(self, message):
+        def do(d):
+            self.people.unlink(d.get("id"), d.get("source"))
+            self._home_of[d["id"]] = self.sources.home(self.people.data["people"][d["id"]].get("links") or [])
+            self._list_changed()
+        self._answer(message, do)
+
+    def handle_ignore(self, message):
+        self._answer(message, lambda d: self.people.ignore(d.get("sources")))
+
+    def handle_home(self, message):
+        """Is somebody home? From every source linked to them, asked now."""
+        def do(d):
+            links = list(self.people._known(d.get("id")).get("links") or [])
+            if links:
+                self.sources.look()
+            return {"id": d["id"], "name": self.people.name(d["id"]), "home": self.sources.home(links),
+                    "by": {s: self.sources.state.get(s) for s in links}}
+        self._later(message, do)
+
+    def handle_moved(self, message):
+        """A source says somebody came home or left. Said on as the person here, when the person as a whole
+        did: Emma's phone may leave while Home Assistant knows she is home."""
+        def run():
+            sources = self.sources.heard(message)
+            if not sources and message.msg_type == "ovos.home.event":
+                self.sources.look()             # a person we haven't heard of: maybe now
+                sources = self.sources.heard(message)
+            for person in {self.people.linked(s) for s in sources} - {None}:
+                links = self.people.data["people"][person].get("links") or []
+                before, now = self._home_of.get(person), self.sources.home(links)
+                self._home_of[person] = now
+                if now is not None and now != before:
+                    self.bus.emit(Message("ovos.people.arrived" if now else "ovos.people.left",
+                                          {"id": person, "name": self.people.name(person)}, {"skill_id": self.name}))
+        threading.Thread(target=run, name=NAME, daemon=True).start()
 
     def handle_remove(self, message):
         def do(d):

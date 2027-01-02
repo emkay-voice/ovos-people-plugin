@@ -264,7 +264,7 @@ def test_people_are_kept_and_deleted_whole(p, clock):
     p.arrive("hive:7", emma)
     assert p.remove(emma) and not p.remove(emma)
     assert p.here("hive:7")["level"] == p.here("hive:8")["level"] == NOBODY
-    assert json.load(open(p.path)) == {"people": {}, "devices": {}}
+    assert json.load(open(p.path)) == {"people": {}, "devices": {}, "not": []}
 
 
 def test_what_isnt_right_is_said_and_changes_nothing(t):

@@ -54,6 +54,18 @@ emits:
     when: '"it''s Emma" was said, and there are two: a screen can show who to choose between'
     data: '{device, people: [{id, name, manages, picture, pictures}]}'
     owner: emkay
+  ovos.people.arrived:
+    when: 'somebody on the list came home, by the sources linked to them: one says home, and none did before. Never about who is at a device'
+    data: '{id, name}'
+    owner: emkay
+  ovos.people.left:
+    when: 'somebody on the list left: every linked source that knows says away. Emma''s phone may leave while Home Assistant knows she is home'
+    data: '{id, name}'
+    owner: emkay
+  ovos.home.get:
+    when: 'asked for the people the home knows (ovos-PHAL-plugin-home, SPEC 1.6): ovos.people.known.get and home.get'
+  ovos.netscan.presence.get:
+    when: 'asked for the phones the network scanner follows: ovos.people.known.get and home.get'
   speak:
     when: says hello to somebody, and goodbye
     data: '{utterance, lang, expect_response, meta}'
@@ -108,7 +120,7 @@ listens:
     owner: emkay
   ovos.people.get:
     does: answers with everybody, without their secrets, and whose device is whose
-    reply: '{ok, people: [{id, name, manages, picture, pictures, age, added, waiting}], devices: {device: id}} – age: from the year of birth, or null; added: "self" for somebody who said "Hi, I''m Peter"; waiting: until somebody who looks after the place says yes'
+    reply: '{ok, people: [{id, name, manages, picture, pictures, age, added, waiting, links}], devices: {device: id}} – age: from the year of birth, or null; added: "self" for somebody who said "Hi, I''m Peter"; waiting: until somebody who looks after the place says yes; links: the sources that are them too'
     group: admin
     owner: emkay
   ovos.people.here.get:
@@ -162,11 +174,49 @@ listens:
     group: admin
     owner: emkay
   ovos.people.set:
-    does: adds somebody, or changes them when there is an id
-    data: '{id, name, manages, picture, born} – born: a year'
+    does: adds somebody, or changes them when there is an id; with sources, somebody the home knows, added and linked in one go
+    data: '{id, name, manages, picture, born, sources} – born: a year'
     reply: '{ok, id, error?}'
     group: admin
     owner: emkay
+  ovos.people.known.get:
+    does: 'asks the home and the network scanner who they know, and answers with those nobody is linked to or said no to. Never adds anybody'
+    reply: '{ok, known: [{sources, name, kind, from, home, same}]} – kind: person (Home Assistant, Homey, Hubitat) or phone (the network scanner); from: homeassistant, netscan…; home: true, false or null; same: the id of the one person on the list it may be – the same name, or the name in the phone''s – or ""'
+    group: admin
+    owner: emkay
+  ovos.people.link:
+    does: 'somebody said yes: these sources are this person too. A source is one person''s at most, and never linked by the name alone'
+    data: '{id, sources} – sources: ["homeassistant:person.emma", "netscan:a4c3f0e1b2d9"]'
+    reply: '{ok, error?}'
+    group: admin
+    owner: emkay
+  ovos.people.unlink:
+    does: 'not them after all; the source isn''t offered again until somebody links it'
+    data: '{id, source}'
+    reply: '{ok, error?}'
+    group: admin
+    owner: emkay
+  ovos.people.known.ignore:
+    does: 'don''t offer these sources again'
+    data: '{sources}'
+    reply: '{ok, error?}'
+    group: admin
+    owner: emkay
+  ovos.people.home.get:
+    does: 'is somebody home? Asks every source linked to them now: home if one says so, away if all that know say so'
+    data: '{id}'
+    reply: '{ok, id, name, home, by: {source: true, false or null}} – home: null when nobody knows'
+    group: admin
+    owner: emkay
+  ovos.presence.arrived:
+    does: 'the network scanner saw a followed phone again: said on as ovos.people.arrived when it is linked, and the person came home'
+    data: '{id, name, since, source}'
+  ovos.presence.left:
+    does: 'the network scanner lost a followed phone: ovos.people.left when every source linked to the person says away'
+    data: '{id, name, since, source}'
+  ovos.home.event:
+    does: 'person.arrived and person.left from the home contract: the same, for the persons of Home Assistant, Homey and Hubitat'
+    data: '{type, data: {person, name, since}}'
   ovos.people.vouch:
     does: somebody who looks after the place says who is at a device, and it is confirmed
     data: '{device, id}'

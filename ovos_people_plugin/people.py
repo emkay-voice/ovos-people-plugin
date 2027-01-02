@@ -3,8 +3,10 @@
 Kept in one JSON file:
 
     {"people": {"3f9a": {"name": "Emma", "manages": false, "picture": "cat", "born": 2017,
-                         "added": "self", "secret": {…}}},
-     "devices": {"hive:7": "3f9a"}}
+                         "added": "self", "secret": {…},
+                         "links": ["homeassistant:person.emma", "netscan:a4c3f0e1b2d9"]}},
+     "devices": {"hive:7": "3f9a"},
+     "not": ["hubitat:12"]}
 
 ``manages`` is whoever looks after the place and may settle things for the others: a
 parent, a teacher, the office manager, the librarian. It says nothing about age.
@@ -13,6 +15,12 @@ parent, a teacher, the office manager, the librarian. It says nothing about age.
 somebody who said "Hi, I'm Peter" and was remembered. Where somebody who looks after
 the place says yes first, they are ``waiting`` (since when, in seconds since 1970):
 no more than "said a name" until then, and forgotten after ``WAITING_DAYS``.
+
+``links`` are the same person somewhere else: a person in Home Assistant, a phone the
+network scanner follows. A source is linked to one person at most, and only when
+somebody said yes to it – never by the name alone, as there can be two Emmas. ``not``
+are the sources nobody wants to be asked about again. A link says who *exists* and
+maybe is home, never who is standing at a device: it changes no level.
 
 A guest – somebody who said who they are, and didn't want to be remembered – is only
 in memory, at the device they are at, and gone when they are.
@@ -73,6 +81,14 @@ def _born(born) -> Optional[int]:
     return born
 
 
+def _sources(sources) -> List[str]:
+    """A list of sources, each ``<where>:<its own id>``."""
+    if not isinstance(sources, list) or not sources or \
+            not all(isinstance(s, str) and re.fullmatch(r"[\w-]{1,40}:\S{1,200}", s) for s in sources):
+        raise ValueError("sources is a list like homeassistant:person.emma")
+    return list(dict.fromkeys(sources))
+
+
 def _same(name: str) -> str:
     return " ".join((name or "").casefold().split())
 
@@ -96,12 +112,13 @@ class People:
         try:
             with open(self.path, encoding="utf-8") as f:
                 data = json.load(f)
-            return {"people": dict(data.get("people") or {}), "devices": dict(data.get("devices") or {})}
+            return {"people": dict(data.get("people") or {}), "devices": dict(data.get("devices") or {}),
+                    "not": list(data.get("not") or [])}
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError, AttributeError) as e:
             self.broken = str(e) or type(e).__name__
-        return {"people": {}, "devices": {}}
+        return {"people": {}, "devices": {}, "not": []}
 
     def _read_house(self) -> Optional[dict]:
         try:
@@ -167,14 +184,15 @@ class People:
         """Is there a list? One that can't be read is one: nobody can be confirmed, rather than everybody trusted."""
         return bool(self._everybody() or self._guests or self.broken)
 
-    def all(self) -> List[dict]:
-        """Everybody, without their secrets: ``pictures`` is only whether there are any. Not the guests."""
+    def all(self, links: bool = False) -> List[dict]:
+        """Everybody, without their secrets: ``pictures`` is only whether there are any. Not the guests.
+        ``links`` only for the house itself: a phone's address is nothing for a shared screen."""
         with self._lock:
             year = this_year()
             return [{"id": i, "name": p["name"], "manages": bool(p.get("manages")), "picture": p.get("picture") or "",
                      "pictures": bool(p.get("secret") or p.get("pictures")),
                      "age": year - p["born"] if isinstance(p.get("born"), int) else None, "added": p.get("added") or "",
-                     "waiting": bool(p.get("waiting"))}
+                     "waiting": bool(p.get("waiting")), **({"links": list(p.get("links") or [])} if links else {})}
                     for i, p in self._everybody().items()]
 
     def name(self, person: Optional[str]) -> Optional[str]:
@@ -264,10 +282,50 @@ class People:
         here = {h[0] for h in self._here.values()}
         self._guests = {i: n for i, n in self._guests.items() if i in here}
 
+    # ---- the same person somewhere else --------------------------------------------------
+    def linked(self, source: str) -> Optional[str]:
+        """Who a source is linked to, if anybody."""
+        return next((i for i, p in self.data["people"].items() if source in (p.get("links") or [])), None)
+
+    def link(self, person: str, sources: List[str]):
+        """Somebody said yes: these are ``person`` too. A source linked to somebody else stays theirs."""
+        sources = _sources(sources)
+        with self._lock:
+            p = self._known(person)
+            if any(self.linked(s) not in (None, person) for s in sources):
+                raise ValueError("linked to somebody else")
+            p["links"] = list(dict.fromkeys([*(p.get("links") or []), *sources]))
+            self.data["not"] = [s for s in self.data["not"] if s not in sources]
+            self._save()
+
+    def unlink(self, person: str, source: str):
+        """Not them after all. It isn't asked about again, until somebody links it."""
+        with self._lock:
+            p = self._known(person)
+            if source not in (p.get("links") or []):
+                raise ValueError("not linked to them")
+            p["links"] = [s for s in p["links"] if s != source]
+            if not p["links"]:
+                del p["links"]
+            self.data["not"] = sorted({*self.data["not"], source})
+            self._save()
+
+    def ignore(self, sources: List[str]):
+        """Don't ask about these again."""
+        sources = _sources(sources)
+        with self._lock:
+            if any(self.linked(s) for s in sources):
+                raise ValueError("linked to somebody")
+            self.data["not"] = sorted({*self.data["not"], *sources})
+            self._save()
+
     def remove(self, person: str) -> bool:
         with self._lock:
-            if self.data["people"].pop(person, None) is None:
+            gone = self.data["people"].pop(person, None)
+            if gone is None:
                 return False
+            # just taken off the list: their links aren't offered again at once
+            self.data["not"] = sorted({*self.data["not"], *(gone.get("links") or [])})
             self.data["devices"] = {d: i for d, i in self.data["devices"].items() if i != person}
             self._here = {d: h for d, h in self._here.items() if h[0] != person}
             self._wrong = {k: v for k, v in self._wrong.items() if k[1] != person}
