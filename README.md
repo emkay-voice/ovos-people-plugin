@@ -108,6 +108,34 @@ With `show_people` off, nobody's name is shown but that of whoever is here, and 
 
 The three pictures are among these: cat, dog, fox, bear, rabbit, owl, fish, frog, flower, tree, sun, moon, star, boat, ball, book.
 
+## The same person somewhere else
+
+The people are often known somewhere already: as persons in Home Assistant, Homey or Hubitat, or as
+phones the network scanner follows. Nobody should have to type them in again, and "is Emma home?",
+"tell me when Emma comes home" and "leave a message for Emma" should all be about the same Emma.
+
+This plugin asks, when it is asked itself:
+
+- **the home** – [ovos-PHAL-plugin-home](https://github.com/emkay-voice/ovos-PHAL-plugin-home), which gathers the persons of the hubs
+- **the network scanner** – [ovos-PHAL-plugin-network-scanner](https://github.com/emkay-voice/ovos-PHAL-plugin-network-scanner), and the phones it follows
+
+Neither has to be there. Without them there is simply nobody to offer.
+
+- **Offered, never added.** `ovos.people.known.get` says who they know and isn't on the list yet. Somebody says
+  yes: *add*, *that is Emma*, or *don't ask again*.
+- **Never put together by the name alone.** There can be two Emmas. It suggests the one person of the same name,
+  or whose name is in the phone's ("Emma's iPhone"), and somebody says yes. With two, it suggests nobody.
+- **A phone is never somebody new.** Half the phones are called iPhone. It is only linked to somebody on the list.
+- **One source, one person.** Emma can have a person in Home Assistant, a phone and a tablet.
+- **Nothing is written back**, and a name or picture changed here isn't changed by the source.
+- **Home or away, from all of them.** Home if one says so, away if all that know say so. `ovos.people.arrived` and
+  `ovos.people.left` are said when the person as a whole came or went: Emma's phone may run flat while Home
+  Assistant knows she is home.
+- **Never who is standing here.** That Emma's phone is on the wifi doesn't mean it is Emma in the kitchen. A link
+  changes no level, and links are never sent to a satellite or a device that thinks for itself.
+
+Removed from the list, and their links aren't offered again at once.
+
 ## Without the control panel
 
 The settings are in `~/.config/mycroft/mycroft.conf`, under `utterance_transformers` → `ovos-people-plugin`:
@@ -139,8 +167,11 @@ The people themselves are set over the bus, see below.
 
 ## For a skill
 
-`ovos.people.get` has each person's `age` (or `null`), `added` (`"self"` for somebody who said "Hi, I'm Peter")
-and `waiting` (`true` until somebody who looks after the place said yes).
+`ovos.people.get` has each person's `age` (or `null`), `added` (`"self"` for somebody who said "Hi, I'm Peter"),
+`waiting` (`true` until somebody who looks after the place said yes) and `links` (the same person somewhere else).
+
+Is Emma home? Ask `ovos.people.home.get` with her id: `home` is `true`, `false`, or `null` when nobody knows. To
+hear when she comes home, listen for `ovos.people.arrived` and `ovos.people.left`.
 
 Every sentence has these in its message's `context`:
 
@@ -228,7 +259,7 @@ for the house: a message that came through HiveMind is refused.
 | Message | Data |
 |---|---|
 | `ovos.people.get` | |
-| `ovos.people.set` | `name`, and `id` to change somebody; `manages` (`true` for whoever looks after the place), `picture`, `born` (a year) |
+| `ovos.people.set` | `name`, and `id` to change somebody; `manages` (`true` for whoever looks after the place), `picture`, `born` (a year), `sources` (linked at once) |
 | `ovos.people.remove` | `id` |
 | `ovos.people.device.set` | `device`, `id` (none: everybody's) |
 | `ovos.people.pictures.set` | `id`, `pictures`: three names |
@@ -239,6 +270,11 @@ for the house: a message that came through HiveMind is refused.
 | `ovos.people.here.set` | `id` (none: I'm done) |
 | `ovos.people.confirm` | `id`, `pictures` |
 | `ovos.people.confirm.ask` | |
+| `ovos.people.known.get` | |
+| `ovos.people.link` | `id`, `sources`: like `["homeassistant:person.emma", "netscan:a4c3f0e1b2d9"]` |
+| `ovos.people.unlink` | `id`, `source` |
+| `ovos.people.known.ignore` | `sources` |
+| `ovos.people.home.get` | `id` |
 
 ## How safe is it
 
